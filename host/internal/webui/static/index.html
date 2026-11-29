@@ -10,7 +10,7 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" href="/icon.svg" type="image/svg+xml" />
   <title>AnyDask Remote + AI</title>
-  <link rel="stylesheet" href="/styles.css?v=7" />
+  <link rel="stylesheet" href="/styles.css?v=8" />
 </head>
 <body>
   <!-- Fullscreen WebRTC Video Viewport -->
@@ -37,6 +37,7 @@
   <div id="connectOverlay" class="connect-overlay">
     <div class="connect-ambient" aria-hidden="true"></div>
     <div class="glass-card glass-regular connect-card">
+      <button id="btnCancelConnect" class="icon-btn-sm connect-close-btn" aria-label="Sair da tela de conexão" title="Sair / Trocar máquina">&times;</button>
       <div class="connect-portal">
         <span class="portal-ring portal-ring-outer"></span>
         <span class="portal-ring portal-ring-inner"></span>
@@ -74,6 +75,13 @@
         <span class="cstep-line"></span>
         <span class="cstep" id="cstepVideo">60 FPS</span>
       </div>
+      <!-- Always-accessible escape actions so user can never get stuck on loading -->
+      <div class="connect-actions">
+        <button id="btnConnectRetry" class="btn-glass btn-sm">Reconectar</button>
+        <button id="btnConnectHosts" class="btn-primary btn-sm">Trocar Host</button>
+        <button id="btnConnectEdit" class="btn-glass btn-sm">Editar</button>
+      </div>
+      <div id="connectQuickHosts" class="connect-quick-hosts hidden"></div>
       <div id="connectForm" class="connect-form hidden">
         <label class="field-label">Endereço do Host (Tailscale ou LAN)</label>
         <input id="connectUrlInput" type="text" class="glass-input" placeholder="http://100.x.y.z:8787" />
@@ -338,6 +346,6 @@
   <!-- Toast feedback -->
   <div id="toast" class="toast glass-thin hidden"></div>
 
-  <script src="/app.js?v=7"></script>
+  <script src="/app.js?v=8"></script>
 </body>
 </html>

@@ -28,7 +28,7 @@ tags:
 
 ## Estado Atual do Projeto
 
-- **Fase Atual:** `Fase 2 — Sistema Completo em Produção Pessoal (Windows 11 + macOS + Android APK v1.0.4)`
+- **Fase Atual:** `Fase 2 — Sistema Completo em Produção Pessoal (Windows 11 + macOS + Android APK v1.0.5)`
 - **Performance Validada ao Vivo:** `10–13ms · 60fps` reais em Windows 11 (`ddagrab → h264_amf`) e macOS (`avfoundation → h264_videotoolbox`) sobre Tailscale (`ICE-Lite`), com modo **`Turbo`** (720p) e **Multi-Monitor** (` 1/2`).
 - **Estética iOS 26 Liquid Glass Dual-Side:** Portal de conexão Liquid Glass, Bot Assistente com física de mola + Hold-to-Talk nativo (`v1.0.4`), Console ao Vivo da IA e Overlay nativo click-through na tela do PC/Mac acompanhando o monitor ativo.
 - **IA Computer Use:** `gemini-3.1-flash-lite` validado em `~1.4s/passo` com fallback automático multi-modelo + adapters Anthropic Claude e OpenAI/OpenRouter.

@@ -29,9 +29,18 @@
   const connectForm = document.getElementById("connectForm");
   const connectUrlInput = document.getElementById("connectUrlInput");
   const connectTokenInput = document.getElementById("connectTokenInput");
+  const connectQuickHosts = document.getElementById("connectQuickHosts");
+  const btnCancelConnect = document.getElementById("btnCancelConnect");
+  const btnConnectRetry = document.getElementById("btnConnectRetry");
+  const btnConnectHosts = document.getElementById("btnConnectHosts");
+  const btnConnectEdit = document.getElementById("btnConnectEdit");
   const cstepSignal = document.getElementById("cstepSignal");
   const cstepIce = document.getElementById("cstepIce");
   const cstepVideo = document.getElementById("cstepVideo");
+
+  let connectSeq = 0;
+  let connectAbortCtrl = null;
+  let connectWatchdog = null;
 
   function setConnectStep(step) {
     // step: "signal" | "ice" | "video" | "ready"
@@ -54,6 +63,7 @@
   // Reveal the <video> ONLY after real decoded frames arrive (kills Android WebView's ugly gray play icon!)
   function revealVideoWhenReady() {
     if (video.videoWidth > 0 && video.videoHeight > 0) {
+      clearTimeout(connectWatchdog);
       video.classList.remove("is-loading");
       setConnectStep("ready");
       connectOverlay.classList.add("hidden");
@@ -62,6 +72,81 @@
   video.addEventListener("loadeddata", revealVideoWhenReady);
   video.addEventListener("playing", revealVideoWhenReady);
   video.addEventListener("resize", revealVideoWhenReady);
+
+  function renderConnectQuickHosts() {
+    if (!connectQuickHosts) return;
+    connectQuickHosts.innerHTML = "";
+    if (!savedHosts || savedHosts.length === 0) {
+      connectQuickHosts.classList.add("hidden");
+      return;
+    }
+    connectQuickHosts.classList.remove("hidden");
+    savedHosts.forEach((h) => {
+      const chip = document.createElement("button");
+      chip.className = "quick-host-chip" + (currentHost && currentHost.url === h.url ? " is-current" : "");
+      chip.textContent = h.name || h.url.replace(/^https?:\/\//, "");
+      chip.addEventListener("click", () => {
+        haptic(10);
+        connectToHost(h.url, h.token, h.name);
+      });
+      connectQuickHosts.appendChild(chip);
+    });
+  }
+
+  function cancelPendingConnection(showForm = false) {
+    connectSeq++;
+    clearTimeout(connectWatchdog);
+    if (connectAbortCtrl) {
+      try { connectAbortCtrl.abort(); } catch {}
+      connectAbortCtrl = null;
+    }
+    disconnect();
+    if (showForm && currentHost) {
+      connectUrlInput.value = currentHost.url || "";
+      connectTokenInput.value = currentHost.token || "";
+      connectForm.classList.remove("hidden");
+    }
+  }
+
+  if (btnCancelConnect) {
+    btnCancelConnect.addEventListener("click", () => {
+      haptic(10);
+      cancelPendingConnection(false);
+      connectOverlay.classList.add("hidden");
+      showToast("Conexão cancelada — toque em Hosts para conectar");
+    });
+  }
+
+  if (btnConnectRetry) {
+    btnConnectRetry.addEventListener("click", () => {
+      haptic(12);
+      if (currentHost && currentHost.url && currentHost.token) {
+        connectToHost(currentHost.url, currentHost.token, currentHost.name);
+      } else {
+        connectForm.classList.remove("hidden");
+      }
+    });
+  }
+
+  if (btnConnectHosts) {
+    btnConnectHosts.addEventListener("click", () => {
+      haptic(10);
+      cancelPendingConnection(false);
+      renderHostsList();
+      document.getElementById("hostsModal").classList.remove("hidden");
+    });
+  }
+
+  if (btnConnectEdit) {
+    btnConnectEdit.addEventListener("click", () => {
+      haptic(8);
+      if (currentHost) {
+        connectUrlInput.value = currentHost.url || "";
+        connectTokenInput.value = currentHost.token || "";
+      }
+      connectForm.classList.toggle("hidden");
+    });
+  }
 
   const dynamicIslandWrap = document.getElementById("dynamicIslandWrap");
   const dynamicIsland = document.getElementById("dynamicIsland");
@@ -218,6 +303,11 @@
 
   // ==================== WEBRTC CONNECTION ====================
   async function connectToHost(baseUrl, token, label) {
+    const seq = ++connectSeq;
+    clearTimeout(connectWatchdog);
+    if (connectAbortCtrl) {
+      try { connectAbortCtrl.abort(); } catch {}
+    }
     disconnect();
     baseUrl = baseUrl.replace(/\/+$/, "");
     currentHost = { url: baseUrl, token, name: label || baseUrl };
@@ -227,6 +317,18 @@
     setConnectStep("signal");
     connectStatusText.textContent = `Conectando em ${currentHost.name}...`;
     connectForm.classList.add("hidden");
+    renderConnectQuickHosts();
+
+    // Watchdog: never hang forever waiting for video or ICE
+    connectWatchdog = setTimeout(() => {
+      if (seq !== connectSeq) return;
+      if (!connectOverlay.classList.contains("hidden")) {
+        connectStatusText.textContent = `${currentHost.name} não respondeu. Tente reconectar ou troque de máquina.`;
+        connectUrlInput.value = baseUrl;
+        connectTokenInput.value = token;
+        connectForm.classList.remove("hidden");
+      }
+    }, 10500);
 
     try {
       pc = new RTCPeerConnection({ iceServers: [] });
@@ -235,6 +337,7 @@
       pc.addTransceiver("video", { direction: "recvonly" });
 
       pc.ontrack = (ev) => {
+        if (seq !== connectSeq) return;
         // Minimize WebRTC jitter buffer & playout delay so macOS & Windows frames render immediately without freezing
         if (ev.receiver) {
           try {
@@ -255,29 +358,36 @@
       };
 
       pc.oniceconnectionstatechange = () => {
-        if (!pc) return;
+        if (!pc || seq !== connectSeq) return;
         const ist = pc.iceConnectionState;
         if (ist === "checking") {
           setConnectStep("ice");
           connectStatusText.textContent = `Fechando túnel WebRTC com ${currentHost.name}...`;
         } else if (ist === "failed") {
-          connectStatusText.textContent = `Falha no túnel WebRTC (${currentHost.name}). Verifique se o Tailscale está ativo.`;
+          clearTimeout(connectWatchdog);
+          connectOverlay.classList.remove("hidden");
+          connectStatusText.textContent = `Falha no túnel WebRTC (${currentHost.name}). Verifique o Tailscale ou troque de host.`;
           connectUrlInput.value = baseUrl;
           connectTokenInput.value = token;
+          renderConnectQuickHosts();
           connectForm.classList.remove("hidden");
         }
       };
 
       pc.onconnectionstatechange = () => {
-        if (!pc) return;
+        if (!pc || seq !== connectSeq) return;
         const st = pc.connectionState;
         if (st === "connected") {
           setConnectStep("video");
           connectStatusText.textContent = `Conectado! Carregando primeiro frame...`;
           showToast(`Conectado a ${currentHost.name}`);
         } else if (st === "failed" || st === "disconnected") {
+          clearTimeout(connectWatchdog);
           hudMiniStats.textContent = "offline";
-          showToast("Conexão interrompida — toque em Hosts para reconectar", 3500);
+          connectOverlay.classList.remove("hidden");
+          connectStatusText.textContent = `Conexão interrompida com ${currentHost.name}.`;
+          renderConnectQuickHosts();
+          showToast("Conexão interrompida — toque em Reconectar ou Trocar Host", 3500);
         }
       };
 
@@ -297,22 +407,35 @@
 
       // Wait briefly for local ICE host candidates
       await new Promise((resolve) => {
-        if (pc.iceGatheringState === "complete") return resolve();
+        if (!pc || pc.iceGatheringState === "complete") return resolve();
         const done = () => {
           if (!pc || pc.iceGatheringState === "complete") resolve();
         };
         pc.addEventListener("icegatheringstatechange", done);
         setTimeout(resolve, 900);
       });
+      if (seq !== connectSeq) return;
 
-      const res = await fetch(`${baseUrl}/api/signal`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-AnyDask-Token": token,
-        },
-        body: JSON.stringify(pc.localDescription),
-      });
+      connectAbortCtrl = new AbortController();
+      const signalTimeout = setTimeout(() => {
+        try { connectAbortCtrl && connectAbortCtrl.abort(); } catch {}
+      }, 7500);
+
+      let res;
+      try {
+        res = await fetch(`${baseUrl}/api/signal`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-AnyDask-Token": token,
+          },
+          body: JSON.stringify(pc.localDescription),
+          signal: connectAbortCtrl.signal,
+        });
+      } finally {
+        clearTimeout(signalTimeout);
+      }
+      if (seq !== connectSeq) return;
 
       if (!res.ok) {
         const errText = await res.text();
@@ -320,17 +443,29 @@
       }
 
       const answer = await res.json();
+      if (seq !== connectSeq || !pc) return;
       await pc.setRemoteDescription(answer);
 
       // Remember host automatically & sync default AI key if configured on host
       upsertHost({ name: currentHost.name, url: baseUrl, token });
       localStorage.setItem("anydask_last_host", JSON.stringify({ url: baseUrl, token, name: currentHost.name }));
+      renderConnectQuickHosts();
       syncDefaultAIConfig(baseUrl, token);
+      // Persist working host URL inside Android native bridge so reopening offline recovers gracefully
+      if (window.AnyDaskNative && window.AnyDaskNative.rememberHostUrl) {
+        try { window.AnyDaskNative.rememberHostUrl(`${baseUrl}/?token=${encodeURIComponent(token)}`); } catch {}
+      }
     } catch (err) {
-      connectStatusText.textContent = `Erro ao conectar: ${err.message}`;
+      if (seq !== connectSeq) return;
+      clearTimeout(connectWatchdog);
+      const friendly = err.name === "AbortError"
+        ? `Tempo esgotado: ${currentHost.name} está offline ou inacessível.`
+        : `Erro ao conectar: ${err.message}`;
+      connectStatusText.textContent = friendly;
       connectUrlInput.value = baseUrl;
       connectTokenInput.value = token;
       connectForm.classList.remove("hidden");
+      renderConnectQuickHosts();
     }
   }
 
