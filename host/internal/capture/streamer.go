@@ -699,8 +699,8 @@ func tailString(s string, maxLen int) string {
 	return s[len(s)-maxLen:]
 }
 
-// ResizeAndEncodeJPEG resizes an RGBA image to fit within maxWidth while preserving aspect ratio
-// and returns high-clarity JPEG bytes for Vision / Computer Use LLMs.
+// ResizeAndEncodeJPEG uses bilinear filtering to produce crisp, readable UI text (browser tabs, buttons)
+// for Vision / Computer Use LLMs.
 func ResizeAndEncodeJPEG(src image.Image, maxWidth int, quality int) ([]byte, int, int, error) {
 	sb := src.Bounds()
 	sw, sh := sb.Dx(), sb.Dy()
@@ -716,13 +716,67 @@ func ResizeAndEncodeJPEG(src image.Image, maxWidth int, quality int) ([]byte, in
 	var target image.Image = src
 	if tw != sw || th != sh {
 		dst := image.NewRGBA(image.Rect(0, 0, tw, th))
-		xRatio := float64(sw) / float64(tw)
-		yRatio := float64(sh) / float64(th)
-		for y := 0; y < th; y++ {
-			sy := sb.Min.Y + int(float64(y)*yRatio)
-			for x := 0; x < tw; x++ {
-				sx := sb.Min.X + int(float64(x)*xRatio)
-				dst.Set(x, y, src.At(sx, sy))
+		rgbaSrc, isRGBA := src.(*image.RGBA)
+		xScale := float64(sw) / float64(tw)
+		yScale := float64(sh) / float64(th)
+
+		if isRGBA {
+			for y := 0; y < th; y++ {
+				fy := (float64(y)+0.5)*yScale - 0.5
+				y0 := int(fy)
+				if y0 < 0 {
+					y0 = 0
+				}
+				y1 := y0 + 1
+				if y1 >= sh {
+					y1 = sh - 1
+				}
+				wy := fy - float64(y0)
+				if wy < 0 {
+					wy = 0
+				}
+				row0 := (sb.Min.Y + y0) * rgbaSrc.Stride
+				row1 := (sb.Min.Y + y1) * rgbaSrc.Stride
+				dstRow := y * dst.Stride
+				for x := 0; x < tw; x++ {
+					fx := (float64(x)+0.5)*xScale - 0.5
+					x0 := int(fx)
+					if x0 < 0 {
+						x0 = 0
+					}
+					x1 := x0 + 1
+					if x1 >= sw {
+						x1 = sw - 1
+					}
+					wx := fx - float64(x0)
+					if wx < 0 {
+						wx = 0
+					}
+
+					o00 := row0 + (sb.Min.X+x0)*4
+					o10 := row0 + (sb.Min.X+x1)*4
+					o01 := row1 + (sb.Min.X+x0)*4
+					o11 := row1 + (sb.Min.X+x1)*4
+
+					w00 := (1 - wx) * (1 - wy)
+					w10 := wx * (1 - wy)
+					w01 := (1 - wx) * wy
+					w11 := wx * wy
+
+					doff := dstRow + x*4
+					dst.Pix[doff] = uint8(float64(rgbaSrc.Pix[o00])*w00 + float64(rgbaSrc.Pix[o10])*w10 + float64(rgbaSrc.Pix[o01])*w01 + float64(rgbaSrc.Pix[o11])*w11)
+					dst.Pix[doff+1] = uint8(float64(rgbaSrc.Pix[o00+1])*w00 + float64(rgbaSrc.Pix[o10+1])*w10 + float64(rgbaSrc.Pix[o01+1])*w01 + float64(rgbaSrc.Pix[o11+1])*w11)
+					dst.Pix[doff+2] = uint8(float64(rgbaSrc.Pix[o00+2])*w00 + float64(rgbaSrc.Pix[o10+2])*w10 + float64(rgbaSrc.Pix[o01+2])*w01 + float64(rgbaSrc.Pix[o11+2])*w11)
+					dst.Pix[doff+3] = 255
+				}
+			}
+		} else {
+			for y := 0; y < th; y++ {
+				sy := sb.Min.Y + int(float64(y)*yScale)
+				for x := 0; x < tw; x++ {
+					sx := sb.Min.X + int(float64(x)*xScale)
+					dst.Set(x, y, src.At(sx, sy))
+				}
 			}
 		}
 		target = dst
@@ -730,7 +784,7 @@ func ResizeAndEncodeJPEG(src image.Image, maxWidth int, quality int) ([]byte, in
 
 	var out bytes.Buffer
 	if quality <= 0 {
-		quality = 82
+		quality = 86
 	}
 	if err := jpeg.Encode(&out, target, &jpeg.Options{Quality: quality}); err != nil {
 		return nil, 0, 0, err

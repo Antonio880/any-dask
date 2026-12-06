@@ -11,7 +11,7 @@
   const ACT_UP = 0, ACT_DOWN = 1, ACT_CLICK = 2, ACT_DBLCLICK = 3;
 
   const DEFAULT_MODELS = {
-    gemini: "gemini-3.1-flash-lite",
+    gemini: "gemini-3-flash-preview",
     anthropic: "claude-sonnet-4-5-20250929",
     openai: "gpt-4o",
   };
@@ -235,9 +235,9 @@
       const s = JSON.parse(localStorage.getItem("anydask_settings") || "{}");
       const prov = s.provider || "gemini";
       let mod = s.model || DEFAULT_MODELS[prov];
-      // Auto-upgrade slow/deprecated Gemini models to verified 1.4s gemini-3.1-flash-lite
-      if (prov === "gemini" && (mod === "gemini-2.5-flash" || mod === "gemini-3-flash-preview" || mod === "gemini-2.0-flash")) {
-        mod = "gemini-3.1-flash-lite";
+      // Auto-upgrade legacy/lite Gemini models to gemini-3-flash-preview (1.1s with thinkingLevel=low + much better vision grounding!)
+      if (prov === "gemini" && (mod === "gemini-2.5-flash" || mod === "gemini-2.0-flash" || mod === "gemini-3.1-flash-lite")) {
+        mod = "gemini-3-flash-preview";
       }
       return {
         provider: prov,

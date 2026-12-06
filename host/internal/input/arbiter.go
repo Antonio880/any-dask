@@ -145,6 +145,17 @@ func (a *Arbiter) MapNormalized(xNorm, yNorm uint16) (int, int) {
 	return x, y
 }
 
+// MapNorm1000 maps normalized 0..1000 coordinates (native Gemini spatial grounding scale)
+// directly to OS display coordinates for the currently active monitor.
+func (a *Arbiter) MapNorm1000(x1000, y1000 int) (int, int, float64, float64) {
+	b := a.injector.ScreenBounds()
+	rx := clampFloat(float64(x1000)/1000.0, 0, 1)
+	ry := clampFloat(float64(y1000)/1000.0, 0, 1)
+	x := b.X + int(math.Round(rx*float64(b.Width-1)))
+	y := b.Y + int(math.Round(ry*float64(b.Height-1)))
+	return x, y, rx, ry
+}
+
 // MapImageCoords maps coordinates from a resized screenshot (imgW x imgH) to OS display coordinates.
 func (a *Arbiter) MapImageCoords(imgX, imgY, imgW, imgH int) (int, int, float64, float64) {
 	b := a.injector.ScreenBounds()

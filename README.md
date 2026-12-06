@@ -17,7 +17,7 @@ Sistema próprio de acesso remoto de baixíssima latência (`~10–15ms @ 60fps`
   - Fica 100% inativo durante uso manual (`0%` overhead/tokens).
   - **Segure o Bot flutuante** para gravar voz nativamente (*Hold-to-Talk*, funciona em HTTP/LAN/Tailscale) e **solte** para enviar na hora.
   - **Console ao Vivo Liquid Glass** logo abaixo da Dynamic Island mostrando cada etapa em tempo real + botão vermelho **`PARAR`** (Kill Switch `< 10ms`) + guardrails para comandos destrutivos.
-  - Suporta **Google Gemini** (padrão rápido `gemini-3.1-flash-lite` com fallback automático e áudio multimodal nativo), **Anthropic Claude** e **OpenAI / OpenRouter** (BYOK).
+  - Suporta **Google Gemini** (padrão `gemini-3-flash-preview` com `thinkingLevel=low` em `~1.1s/passo`, grounding espacial `0..1000`, `focus_window` + fallback automático para `gemini-3.1-flash-lite` e áudio multimodal nativo), **Anthropic Claude** e **OpenAI / OpenRouter** (BYOK).
 
 ---
 
@@ -132,7 +132,7 @@ Crie `~/.anydask/ai-config.json` (no Windows: `%USERPROFILE%\.anydask\ai-config.
 ```json
 {
   "provider": "gemini",
-  "model": "gemini-3.1-flash-lite",
+  "model": "gemini-3-flash-preview",
   "api_key": "SUA_API_KEY_AQUI",
   "base_url": "",
   "require_confirm": true

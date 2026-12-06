@@ -21,18 +21,19 @@ type GeminiProvider struct {
 	client  *http.Client
 }
 
+// Primary: gemini-3-flash-preview with thinkingLevel="low" (~1.1s latency + strong visual grounding!)
+// Fallbacks: fast Gemini Lite models in case of congestion / 503.
 var geminiFallbackModels = []string{
-	"gemini-3.1-flash-lite",
-	"gemini-flash-lite-latest",
-	"gemini-3.1-flash-lite-preview",
 	"gemini-3-flash-preview",
+	"gemini-3.1-flash-lite",
+	"gemini-3.1-flash-lite-preview",
+	"gemini-flash-lite-latest",
 }
 
 func NewGemini(apiKey, model, baseURL string) *GeminiProvider {
 	m := strings.TrimSpace(model)
-	// Auto-upgrade legacy/slow default models to fast verified 1.4s model
 	if m == "" || m == "gemini-2.5-flash" || m == "gemini-2.0-flash" {
-		m = "gemini-3.1-flash-lite"
+		m = "gemini-3-flash-preview"
 	}
 	if strings.TrimSpace(baseURL) == "" {
 		baseURL = "https://generativelanguage.googleapis.com"
@@ -41,8 +42,7 @@ func NewGemini(apiKey, model, baseURL string) *GeminiProvider {
 		APIKey:  strings.TrimSpace(apiKey),
 		Model:   m,
 		BaseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		// Crisp 18s per-attempt timeout so a congested model triggers instant fallback instead of hanging 2 minutes!
-		client: &http.Client{Timeout: 18 * time.Second},
+		client:  &http.Client{Timeout: 18 * time.Second},
 	}
 }
 
@@ -63,7 +63,7 @@ func (p *GeminiProvider) NextAction(ctx context.Context, req agent.TurnRequest) 
 		}
 		resp, retryable, err := p.callModel(ctx, modelID, req)
 		if err == nil {
-			p.Model = modelID // stick to the fastest healthy model for remaining steps in this task!
+			p.Model = modelID
 			return resp, nil
 		}
 		lastErr = err
@@ -94,8 +94,9 @@ func (p *GeminiProvider) callModel(ctx context.Context, modelID string, req agen
 		},
 	}
 
-	// Native multimodal audio support: send raw voice clip from Floating Bot Hold-to-Talk!
-	if req.AudioBase64 != "" && req.Step == 1 {
+	// Send audio whenever UserPrompt hasn't been transcribed yet (so voice intent is NEVER lost on Step 2+!)
+	promptText := strings.TrimSpace(req.UserPrompt)
+	if req.AudioBase64 != "" && promptText == "" {
 		mime := req.AudioMimeType
 		if mime == "" {
 			mime = "audio/mp4"
@@ -106,16 +107,23 @@ func (p *GeminiProvider) callModel(ctx context.Context, modelID string, req agen
 				"data":      req.AudioBase64,
 			},
 		})
+		promptText = "(Ouça atentamente o áudio em português do Brasil anexado, preencha user_intent com o pedido em português e execute a ação na tela.)"
 	}
 
-	promptText := strings.TrimSpace(req.UserPrompt)
-	if promptText == "" && req.AudioBase64 != "" {
-		promptText = "(Ouça o áudio anexado em português e execute exatamente o que o usuário pediu na tela.)"
-	}
-
-	userText := fmt.Sprintf("Objetivo do usuário: %s\n\n%s\n\nPasso atual: %d/%d. Analise o screenshot e chame EXATAMENTE UMA função para agir rápido.",
+	userText := fmt.Sprintf("Objetivo do usuário: %s\n\n%s\n\nPasso atual: %d/%d. Observe a imagem da tela (coordenadas de 0 a 1000) e chame EXATAMENTE UMA função em Português do Brasil.",
 		promptText, agent.HistorySummary(req.History), req.Step, req.MaxSteps)
 	parts = append(parts, map[string]any{"text": userText})
+
+	genCfg := map[string]any{
+		"temperature":     0.1,
+		"maxOutputTokens": 512,
+	}
+	// Enable fast low-level thinking on Gemini 3 Flash (~1.1s response with high spatial precision!)
+	if strings.HasPrefix(modelID, "gemini-3") && !strings.Contains(modelID, "lite") {
+		genCfg["thinkingConfig"] = map[string]any{
+			"thinkingLevel": "low",
+		}
+	}
 
 	body := map[string]any{
 		"system_instruction": map[string]any{
@@ -135,10 +143,7 @@ func (p *GeminiProvider) callModel(ctx context.Context, modelID string, req agen
 				"mode": "ANY",
 			},
 		},
-		"generationConfig": map[string]any{
-			"temperature":     0.2,
-			"maxOutputTokens": 512,
-		},
+		"generationConfig": genCfg,
 	}
 
 	rawBody, err := json.Marshal(body)
@@ -160,7 +165,6 @@ func (p *GeminiProvider) callModel(ctx context.Context, modelID string, req agen
 
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
-		// Timeout or transient network error -> retryable on fallback model (unless parent ctx was canceled by user STOP)
 		if ctx.Err() != nil {
 			return agent.TurnResponse{}, false, ctx.Err()
 		}

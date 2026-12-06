@@ -133,6 +133,7 @@ func (o *Orchestrator) runLoop(
 	}()
 
 	var history []StepRecord
+	effectivePrompt := strings.TrimSpace(req.Prompt)
 
 	for step := 1; step <= maxSteps; step++ {
 		if ctx.Err() != nil {
@@ -150,9 +151,9 @@ func (o *Orchestrator) runLoop(
 			MaxStep: maxSteps,
 		})
 
-		// 1. Capture crisp screenshot (1024px wide -> ~50KB for ultra-fast <1.5s LLM roundtrip)
+		// 1. Capture crisp bilinear screenshot (1280px wide -> clear browser tabs & buttons)
 		b := o.arbiter.ScreenBounds()
-		snap, err := capture.CaptureSnapshotForDisplay(1024, o.arbiter.ActiveDisplay(), b.X, b.Y, b.Width, b.Height)
+		snap, err := capture.CaptureSnapshotForDisplay(1280, o.arbiter.ActiveDisplay(), b.X, b.Y, b.Width, b.Height)
 		if err != nil {
 			sink("ai.status", protocol.AIStatusPayload{
 				TaskID:  taskID,
@@ -172,7 +173,7 @@ func (o *Orchestrator) runLoop(
 		})
 
 		turnReq := TurnRequest{
-			UserPrompt:    req.Prompt,
+			UserPrompt:    effectivePrompt,
 			AudioBase64:   req.AudioBase64,
 			AudioMimeType: req.AudioMimeType,
 			ScreenshotB64: base64.StdEncoding.EncodeToString(snap.JPEGBytes),
@@ -182,6 +183,7 @@ func (o *Orchestrator) runLoop(
 			ScreenHeight:  snap.ScreenH,
 			OSName:        sysInfo.OS,
 			ActiveWindow:  sysInfo.ActiveWindow,
+			OpenWindows:   sysInfo.OpenWindows,
 			History:       history,
 			Step:          step,
 			MaxSteps:      maxSteps,
@@ -205,9 +207,23 @@ func (o *Orchestrator) runLoop(
 			})
 			return
 		}
-		log.Printf("[agent] step %d LLM responded in %dms -> %s (%s)", step, callMs, resp.Action.Name, resp.Action.Reason)
 
 		act := resp.Action
+		// Preserve spoken voice intent transcribed by the model so Steps 2..N ALWAYS remember the user's goal!
+		if effectivePrompt == "" && strings.TrimSpace(act.UserIntent) != "" {
+			effectivePrompt = strings.TrimSpace(act.UserIntent)
+			sink("ai.step_done", protocol.AIStepDonePayload{
+				TaskID:  taskID,
+				Step:    step,
+				Action:  "intent",
+				Success: true,
+				Output:  "Entendi: " + effectivePrompt,
+			})
+		}
+
+		log.Printf("[agent] step %d LLM responded in %dms -> %s (x=%d y=%d reason=%q intent=%q)",
+			step, callMs, act.Name, act.X, act.Y, act.Reason, act.UserIntent)
+
 		if act.Name == "task_complete" {
 			summary := strings.TrimSpace(act.Summary)
 			if summary == "" {
@@ -287,7 +303,7 @@ func (o *Orchestrator) runLoop(
 			Thought:     resp.Thought,
 		}
 		if hasPoint(act.Name) {
-			_, _, rx, ry := o.arbiter.MapImageCoords(act.X, act.Y, snap.Width, snap.Height)
+			_, _, rx, ry := o.mapActionCoords(act.X, act.Y, snap.Width, snap.Height)
 			preview.HasPoint = true
 			preview.XNorm = rx
 			preview.YNorm = ry
@@ -307,7 +323,7 @@ func (o *Orchestrator) runLoop(
 		// Small visual lead-in so user sees the target halo & liquid ripple before the click lands
 		if preview.HasPoint {
 			if o.overlay != nil {
-				sx, sy, _, _ := o.arbiter.MapImageCoords(act.X, act.Y, snap.Width, snap.Height)
+				sx, sy, _, _ := o.mapActionCoords(act.X, act.Y, snap.Width, snap.Height)
 				o.overlay.TriggerRipple(sx, sy, true)
 			}
 			select {
@@ -344,7 +360,7 @@ func (o *Orchestrator) runLoop(
 		})
 
 		// Allow UI animations / window focus transitions to settle before capturing next frame
-		settle := 320 * time.Millisecond
+		settle := 480 * time.Millisecond
 		if act.Name == "wait" {
 			settle = 50 * time.Millisecond
 		}
@@ -364,56 +380,72 @@ func (o *Orchestrator) runLoop(
 	})
 }
 
+// mapActionCoords converts canonical 0..1000 coordinates to exact OS screen coordinates
+// (with safe fallback if a provider ever sends raw image pixels > 1000).
+func (o *Orchestrator) mapActionCoords(x, y, imgW, imgH int) (int, int, float64, float64) {
+	if x > 1000 || y > 1000 {
+		return o.arbiter.MapImageCoords(x, y, imgW, imgH)
+	}
+	return o.arbiter.MapNorm1000(x, y)
+}
+
 func (o *Orchestrator) executeAction(ctx context.Context, taskID string, act Action, imgW, imgH int) (string, error) {
 	switch act.Name {
+	case "focus_window":
+		title, err := osctx.FocusWindow(act.TitleContains)
+		if err != nil {
+			return "", err
+		}
+		return "Janela focada: " + title, nil
+
 	case "left_click":
-		sx, sy, _, _ := o.arbiter.MapImageCoords(act.X, act.Y, imgW, imgH)
+		sx, sy, _, _ := o.mapActionCoords(act.X, act.Y, imgW, imgH)
 		err := o.arbiter.ExecuteAI(taskID, func(inj input.Injector) error {
 			if err := inj.MoveAbsolute(sx, sy); err != nil {
 				return err
 			}
-			time.Sleep(35 * time.Millisecond)
+			time.Sleep(55 * time.Millisecond)
 			return inj.MouseButton(protocol.MouseBtnLeft, protocol.MouseActionClick)
 		})
 		return fmt.Sprintf("Clique esquerdo em (%d,%d)", sx, sy), err
 
 	case "double_click":
-		sx, sy, _, _ := o.arbiter.MapImageCoords(act.X, act.Y, imgW, imgH)
+		sx, sy, _, _ := o.mapActionCoords(act.X, act.Y, imgW, imgH)
 		err := o.arbiter.ExecuteAI(taskID, func(inj input.Injector) error {
 			if err := inj.MoveAbsolute(sx, sy); err != nil {
 				return err
 			}
-			time.Sleep(35 * time.Millisecond)
+			time.Sleep(55 * time.Millisecond)
 			return inj.MouseButton(protocol.MouseBtnLeft, protocol.MouseActionDblClick)
 		})
 		return fmt.Sprintf("Duplo clique em (%d,%d)", sx, sy), err
 
 	case "right_click":
-		sx, sy, _, _ := o.arbiter.MapImageCoords(act.X, act.Y, imgW, imgH)
+		sx, sy, _, _ := o.mapActionCoords(act.X, act.Y, imgW, imgH)
 		err := o.arbiter.ExecuteAI(taskID, func(inj input.Injector) error {
 			if err := inj.MoveAbsolute(sx, sy); err != nil {
 				return err
 			}
-			time.Sleep(35 * time.Millisecond)
+			time.Sleep(55 * time.Millisecond)
 			return inj.MouseButton(protocol.MouseBtnRight, protocol.MouseActionClick)
 		})
 		return fmt.Sprintf("Clique direito em (%d,%d)", sx, sy), err
 
 	case "drag":
-		sx1, sy1, _, _ := o.arbiter.MapImageCoords(act.X, act.Y, imgW, imgH)
-		sx2, sy2, _, _ := o.arbiter.MapImageCoords(act.EndX, act.EndY, imgW, imgH)
+		sx1, sy1, _, _ := o.mapActionCoords(act.X, act.Y, imgW, imgH)
+		sx2, sy2, _, _ := o.mapActionCoords(act.EndX, act.EndY, imgW, imgH)
 		err := o.arbiter.ExecuteAI(taskID, func(inj input.Injector) error {
 			return inj.Drag(sx1, sy1, sx2, sy2)
 		})
 		return fmt.Sprintf("Arrastou (%d,%d)->(%d,%d)", sx1, sy1, sx2, sy2), err
 
 	case "scroll":
-		sx, sy, _, _ := o.arbiter.MapImageCoords(act.X, act.Y, imgW, imgH)
+		sx, sy, _, _ := o.mapActionCoords(act.X, act.Y, imgW, imgH)
 		err := o.arbiter.ExecuteAI(taskID, func(inj input.Injector) error {
 			_ = inj.MoveAbsolute(sx, sy)
 			return inj.Scroll(act.DeltaX, act.DeltaY)
 		})
-		return fmt.Sprintf("Scroll dy=%d", act.DeltaY), err
+		return fmt.Sprintf("Rolagem dy=%d", act.DeltaY), err
 
 	case "type_text":
 		err := o.arbiter.ExecuteAI(taskID, func(inj input.Injector) error {
@@ -466,6 +498,8 @@ func formatActionLabel(act Action) string {
 		return act.Reason
 	}
 	switch act.Name {
+	case "focus_window":
+		return "Focando " + act.TitleContains + "..."
 	case "left_click":
 		return "Clicando na tela..."
 	case "double_click":

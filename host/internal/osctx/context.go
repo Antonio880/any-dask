@@ -11,9 +11,10 @@ import (
 )
 
 type ContextInfo struct {
-	OS           string `json:"os"`
-	Hostname     string `json:"hostname"`
-	ActiveWindow string `json:"active_window"`
+	OS           string   `json:"os"`
+	Hostname     string   `json:"hostname"`
+	ActiveWindow string   `json:"active_window"`
+	OpenWindows  []string `json:"open_windows,omitempty"`
 }
 
 func Collect() ContextInfo {
@@ -26,6 +27,7 @@ func Collect() ContextInfo {
 		OS:           osName,
 		Hostname:     host,
 		ActiveWindow: ActiveWindowTitle(),
+		OpenWindows:  ListOpenWindows(),
 	}
 }
 

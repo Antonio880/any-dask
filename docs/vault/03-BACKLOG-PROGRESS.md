@@ -60,9 +60,14 @@ Voltar para [[00-INDEX]] | Ver arquitetura em [[01-ARCHITECTURE]] | Ver design e
 - [x] **Resiliência de Conexão & Escape da Tela de Carregamento (`v1.0.5` / `v1.0.6`):**
   - [x] Botões permanentes na tela de conexão (`Reconectar`, `Trocar Host`, `Editar`, `×`) + chips clicáveis dos hosts salvos + `AbortController` (7.5s) e watchdog de vídeo (10.5s) + `#hostsModal` em `z-index: 90`
   - [x] Tela inicial e de recuperação 100% em Views Nativas Android (`MainActivity.kt` `v1.0.6`): elimina tela preta em aparelhos novos / migração Smart Switch (remove `LAYER_TYPE_HARDWARE` forçado no WebView e não depende de `loadDataWithBaseURL`)
+- [x] **Computer Use v2 — Precisão Espacial, Voz Persistente & 100% Português:**
+  - [x] Grounding nativo `0..1000` (`MapNorm1000`) + screenshots `1280px` com filtragem bilinear (abas de navegador perfeitamente legíveis)
+  - [x] Fix da perda de intenção por voz após o Passo 1 (`user_intent` + reenvio do áudio enquanto `effectivePrompt == ""`)
+  - [x] Contexto de janelas abertas (`ListOpenWindows`) + nova ferramenta `focus_window` (Windows `SetForegroundWindow` + macOS `osascript`)
+  - [x] `gemini-3-flash-preview` com `thinkingLevel: "low"` (`~1.1s/passo` com visão espacial superior) + fallback para `gemini-3.1-flash-lite` + prompts e ferramentas 100% em Português do Brasil
 
 ### In Progress
-- [ ] Instalação do APK `v1.0.6` no novo celular Samsung + login no Tailscale no aparelho novo
+- [ ] Validação ao vivo do Computer Use v2 no Windows 11 e Mac (ex: abrir aba do YouTube e despausar vídeo por voz)
 
 ### Próximo Passo Imediato
 1. Rodar `bin\anydask-host.exe` neste Windows 11 para o usuário testar já no Android!

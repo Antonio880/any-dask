@@ -59,4 +59,10 @@ func TestArbiterLockAndKillSwitch(t *testing.T) {
 	if sx != 1280 || sy != 720 || rx != 0.5 || ry != 0.5 {
 		t.Fatalf("unexpected projection: (%d,%d) ratio (%.2f,%.2f)", sx, sy, rx, ry)
 	}
+
+	// Native 0..1000 grounding projection check
+	nx, ny, nrx, nry := arb.MapNorm1000(500, 250)
+	if nx != 1280 || ny != 360 || nrx != 0.5 || nry != 0.25 {
+		t.Fatalf("unexpected MapNorm1000 projection: (%d,%d) ratio (%.2f,%.2f)", nx, ny, nrx, nry)
+	}
 }

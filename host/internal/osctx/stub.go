@@ -2,5 +2,9 @@
 
 package osctx
 
-func ActiveWindowTitle() string    { return "" }
-func SetClipboard(text string) error { return nil }
+import "errors"
+
+func ActiveWindowTitle() string                  { return "" }
+func ListOpenWindows() []string                  { return nil }
+func FocusWindow(query string) (string, error)   { return "", errors.New("unsupported OS") }
+func SetClipboard(text string) error             { return nil }
