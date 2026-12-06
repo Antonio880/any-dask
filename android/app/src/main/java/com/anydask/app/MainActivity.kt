@@ -7,6 +7,8 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
@@ -15,15 +17,26 @@ import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.text.InputType
 import android.util.Base64
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -35,23 +48,31 @@ import java.io.File
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
+    private lateinit var nativeOverlay: ScrollView
+    private lateinit var statusText: TextView
+    private lateinit var urlInput: EditText
+    private lateinit var tokenInput: EditText
+    private lateinit var chipsContainer: LinearLayout
+    private lateinit var connectBtn: Button
+
     private var isLandscape = false
     private var mediaRecorder: MediaRecorder? = null
     private var voiceFile: File? = null
     private var isRecordingVoice = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pageLoadedOk = false
+    private var hadLoadError = false
     private var loadTimeoutRunnable: Runnable? = null
 
     companion object {
         private const val PREFS_NAME = "anydask_native_prefs"
         private const val KEY_LAST_URL = "last_host_url"
         private const val KEY_KNOWN_URLS = "known_host_urls"
-        // Replace with your own Tailscale/LAN Host URL & pairing token before building locally
-        private const val TAILSCALE_URL = "http://100.x.y.z:8787"
-        private const val LAN_URL = "http://192.168.0.100:8787"
         private const val REQ_AUDIO = 1001
     }
+
+    private fun dp(v: Int): Int =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -60,16 +81,18 @@ class MainActivity : AppCompatActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableImmersiveMode()
 
-        // Request native microphone permission so Hold-to-Talk works smoothly over LAN/Tailscale
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
         ) {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), REQ_AUDIO)
         }
 
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#060811"))
+        }
+
         webView = WebView(this).apply {
             setBackgroundColor(Color.BLACK)
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             overScrollMode = View.OVER_SCROLL_NEVER
             isHorizontalScrollBarEnabled = false
             isVerticalScrollBarEnabled = false
@@ -77,6 +100,7 @@ class MainActivity : AppCompatActivity() {
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
+                @Suppress("DEPRECATION")
                 databaseEnabled = true
                 cacheMode = WebSettings.LOAD_NO_CACHE
                 mediaPlaybackRequiresUserGesture = false
@@ -97,19 +121,39 @@ class MainActivity : AppCompatActivity() {
                     super.onPageStarted(view, url, favicon)
                     if (!url.isNullOrBlank() && url.startsWith("http")) {
                         pageLoadedOk = false
+                        hadLoadError = false
                         scheduleLoadTimeout(url)
                     }
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
-                    if (!url.isNullOrBlank() && url.startsWith("http")) {
+                    if (!url.isNullOrBlank() && url.startsWith("http") && !hadLoadError) {
                         pageLoadedOk = true
                         cancelLoadTimeout()
                         saveKnownUrl(url)
+                        runOnUiThread {
+                            nativeOverlay.visibility = View.GONE
+                        }
                     }
                 }
 
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?
+                ) {
+                    super.onReceivedError(view, request, error)
+                    if (request == null || request.isForMainFrame) {
+                        hadLoadError = true
+                        cancelLoadTimeout()
+                        val desc = error?.description?.toString() ?: "Host offline ou inacessível"
+                        val failed = request?.url?.toString() ?: ""
+                        showNativePicker(failed, "Não foi possível conectar ($desc). Verifique se o Host está aberto no computador e se o Tailscale/Wi-Fi está ligado.")
+                    }
+                }
+
+                @Suppress("DEPRECATION")
                 override fun onReceivedError(
                     view: WebView?,
                     errorCode: Int,
@@ -117,8 +161,12 @@ class MainActivity : AppCompatActivity() {
                     failingUrl: String?
                 ) {
                     super.onReceivedError(view, errorCode, description, failingUrl)
+                    hadLoadError = true
                     cancelLoadTimeout()
-                    showOfflineHostPicker(failingUrl ?: "", description ?: "Host offline ou inacessível")
+                    showNativePicker(
+                        failingUrl ?: "",
+                        "Não foi possível conectar (${description ?: "erro $errorCode"}). Verifique se o Host está aberto e se o Tailscale/Wi-Fi está ativo."
+                    )
                 }
             }
 
@@ -135,15 +183,274 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        setContentView(webView)
+        nativeOverlay = buildNativeOverlay()
+
+        root.addView(
+            webView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        root.addView(
+            nativeOverlay,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        setContentView(root)
 
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val savedUrl = prefs.getString(KEY_LAST_URL, null)
-        val startUrl = if (!savedUrl.isNullOrBlank()) savedUrl else TAILSCALE_URL
-        if (startUrl.contains("100.x.y.z")) {
-            showOfflineHostPicker("", "Informe o endereço do seu computador (Tailscale ou LAN)")
+        if (!savedUrl.isNullOrBlank() && savedUrl.startsWith("http") && !savedUrl.contains("100.x.y.z")) {
+            startConnecting(savedUrl)
         } else {
-            webView.loadUrl(startUrl)
+            showNativePicker("", "Informe o endereço do seu PC ou Mac (Tailscale ou Wi-Fi local) e o token exibido no terminal.")
+        }
+    }
+
+    private fun buildNativeOverlay(): ScrollView {
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.parseColor("#161A33"), Color.parseColor("#060811"))
+            )
+        }
+
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(22), dp(36), dp(22), dp(36))
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(22), dp(24), dp(22), dp(24))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#CC141724"))
+                cornerRadius = dp(28).toFloat()
+                setStroke(dp(1), Color.parseColor("#44FFFFFF"))
+            }
+        }
+
+        val badge = TextView(this).apply {
+            text = "LIQUID GLASS REMOTE"
+            setTextColor(Color.parseColor("#9CEBFF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = 0.14f
+            setPadding(dp(12), dp(5), dp(12), dp(5))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#2264D2FF"))
+                cornerRadius = dp(99).toFloat()
+                setStroke(dp(1), Color.parseColor("#4864D2FF"))
+            }
+        }
+
+        val title = TextView(this).apply {
+            text = "AnyDask"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, dp(12), 0, dp(4))
+        }
+
+        statusText = TextView(this).apply {
+            text = "Conectando..."
+            setTextColor(Color.parseColor("#B8EBEBF5"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, dp(16))
+        }
+
+        chipsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, 0, 0, dp(10))
+        }
+
+        val inputBg = {
+            GradientDrawable().apply {
+                setColor(Color.parseColor("#1AFFFFFF"))
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), Color.parseColor("#33FFFFFF"))
+            }
+        }
+
+        val urlLabel = TextView(this).apply {
+            text = "Endereço do Host (ex: 100.x.y.z:8787 ou 192.168.0.108:8787)"
+            setTextColor(Color.parseColor("#A6EBEBF5"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) }
+        }
+
+        urlInput = EditText(this).apply {
+            hint = "http://192.168.0.108:8787"
+            setHintTextColor(Color.parseColor("#66FFFFFF"))
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine(true)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = inputBg()
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+
+        val tokenLabel = TextView(this).apply {
+            text = "Token de Pareamento (opcional se já incluído na URL)"
+            setTextColor(Color.parseColor("#A6EBEBF5"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) }
+        }
+
+        tokenInput = EditText(this).apply {
+            hint = "Cole o token exibido no terminal do PC ou Mac"
+            setHintTextColor(Color.parseColor("#66FFFFFF"))
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setSingleLine(true)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = inputBg()
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(16) }
+        }
+
+        connectBtn = Button(this).apply {
+            text = "Conectar"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(18), dp(13), dp(18), dp(13))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0A84FF"))
+                cornerRadius = dp(14).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener {
+                val rawUrl = urlInput.text.toString().trim()
+                val tok = tokenInput.text.toString().trim()
+                if (rawUrl.isEmpty()) {
+                    statusText.text = "Digite o endereço IP e porta do computador."
+                    return@setOnClickListener
+                }
+                var full = rawUrl
+                if (!full.startsWith("http://", true) && !full.startsWith("https://", true)) {
+                    full = "http://$full"
+                }
+                if (tok.isNotEmpty() && !full.contains("token=")) {
+                    full = full.trimEnd('/') + "/?token=$tok"
+                }
+                startConnecting(full)
+            }
+        }
+
+        card.addView(badge)
+        card.addView(title)
+        card.addView(statusText)
+        card.addView(chipsContainer, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        card.addView(urlLabel)
+        card.addView(urlInput)
+        card.addView(tokenLabel)
+        card.addView(tokenInput)
+        card.addView(connectBtn)
+
+        wrapper.addView(
+            card,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+        scroll.addView(wrapper)
+        return scroll
+    }
+
+    private fun startConnecting(targetUrl: String) {
+        runOnUiThread {
+            val cleanDisplay = targetUrl.replace(Regex("/\\?token=.*$"), "")
+            statusText.text = "Conectando em $cleanDisplay..."
+            refreshChips()
+            nativeOverlay.visibility = View.VISIBLE
+            webView.stopLoading()
+            webView.loadUrl(targetUrl)
+        }
+    }
+
+    private fun showNativePicker(failedUrl: String, reason: String) {
+        runOnUiThread {
+            statusText.text = reason
+            if (failedUrl.isNotBlank() && !failedUrl.contains("100.x.y.z")) {
+                val base = failedUrl.substringBefore("?").trimEnd('/')
+                val tok = if (failedUrl.contains("token=")) failedUrl.substringAfter("token=").substringBefore("&") else ""
+                if (urlInput.text.isNullOrBlank()) urlInput.setText(base)
+                if (tok.isNotBlank() && tokenInput.text.isNullOrBlank()) tokenInput.setText(tok)
+            }
+            refreshChips()
+            nativeOverlay.visibility = View.VISIBLE
+        }
+    }
+
+    private fun refreshChips() {
+        chipsContainer.removeAllViews()
+        val known = getKnownUrls()
+        if (known.isEmpty()) return
+
+        val header = TextView(this).apply {
+            text = "Máquinas recentes (toque para conectar)"
+            setTextColor(Color.parseColor("#99EBEBF5"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) }
+        }
+        chipsContainer.addView(header)
+
+        for (u in known) {
+            val label = u.replace(Regex("^https?://"), "").replace(Regex("/\\?token=.*$"), "")
+            val chipBtn = Button(this).apply {
+                text = label
+                isAllCaps = false
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#2464D2FF"))
+                    cornerRadius = dp(12).toFloat()
+                    setStroke(dp(1), Color.parseColor("#6664D2FF"))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+                setOnClickListener {
+                    startConnecting(u)
+                }
+            }
+            chipsContainer.addView(chipBtn)
         }
     }
 
@@ -151,8 +458,12 @@ class MainActivity : AppCompatActivity() {
         cancelLoadTimeout()
         val r = Runnable {
             if (!pageLoadedOk) {
+                hadLoadError = true
                 webView.stopLoading()
-                showOfflineHostPicker(targetUrl, "Tempo esgotado ao alcançar o host. Escolha outra máquina ou tente novamente.")
+                showNativePicker(
+                    targetUrl,
+                    "Tempo esgotado ao conectar. Confira se o Host está aberto no PC/Mac e se o Tailscale ou Wi-Fi está ativo."
+                )
             }
         }
         loadTimeoutRunnable = r
@@ -166,7 +477,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun saveKnownUrl(url: String) {
         val clean = url.trim()
-        if (!clean.startsWith("http")) return
+        if (!clean.startsWith("http") || clean.contains("100.x.y.z")) return
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val current = prefs.getStringSet(KEY_KNOWN_URLS, emptySet())?.toMutableSet() ?: mutableSetOf()
         current.add(clean)
@@ -186,89 +497,6 @@ class MainActivity : AppCompatActivity() {
             list.add(0, last)
         }
         return list
-    }
-
-    private fun showOfflineHostPicker(failedUrl: String, reason: String) {
-        val known = getKnownUrls()
-        val escapedReason = reason.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        val escapedFailed = failedUrl.replace("\"", "&quot;")
-        val chipsHtml = known.joinToString("") { u ->
-            val label = u.replace(Regex("^https?://"), "").replace(Regex("/\\?token=.*$"), "")
-            val safeU = u.replace("'", "\\'")
-            "<button class='chip' onclick=\"openUrl('$safeU')\">$label</button>"
-        }
-
-        val html = """
-            <!DOCTYPE html>
-            <html lang="pt-BR">
-            <head>
-              <meta charset="UTF-8" />
-              <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
-              <style>
-                * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, Roboto, sans-serif; }
-                body {
-                  margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
-                  padding: 20px; color: #fff;
-                  background: radial-gradient(circle at 50% 25%, #1d203c, #05060b 70%);
-                }
-                .card {
-                  width: min(92vw, 400px); padding: 24px 20px; border-radius: 28px; text-align: center;
-                  background: linear-gradient(155deg, rgba(255,255,255,0.14), rgba(20,22,34,0.82));
-                  border: 1px solid rgba(255,255,255,0.24);
-                  box-shadow: 0 24px 56px rgba(0,0,0,0.6), inset 0 1px 0 rgba(255,255,255,0.34);
-                }
-                .badge {
-                  display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: 0.14em;
-                  padding: 4px 10px; border-radius: 999px; color: #9cebff;
-                  background: rgba(100,210,255,0.12); border: 1px solid rgba(100,210,255,0.28);
-                }
-                h1 { margin: 10px 0 6px; font-size: 24px; letter-spacing: -0.02em; }
-                p { margin: 0 0 16px; font-size: 13px; color: rgba(235,235,245,0.7); line-height: 1.4; }
-                .chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-bottom: 16px; }
-                .chip {
-                  border: 1px solid rgba(100,210,255,0.38); background: rgba(100,210,255,0.14);
-                  color: #fff; border-radius: 999px; padding: 8px 14px; font-size: 12.5px; font-weight: 600;
-                }
-                input {
-                  width: 100%; border-radius: 14px; border: 1px solid rgba(255,255,255,0.2);
-                  background: rgba(255,255,255,0.08); color: #fff; padding: 11px 13px;
-                  font-size: 14px; margin-bottom: 10px; outline: none;
-                }
-                .row { display: flex; gap: 8px; }
-                .btn {
-                  flex: 1; border: none; border-radius: 14px; padding: 12px; font-size: 14px;
-                  font-weight: 600; color: #fff; background: #0A84FF;
-                }
-                .btn-sec { background: rgba(255,255,255,0.14); }
-              </style>
-            </head>
-            <body>
-              <div class="card">
-                <div class="badge">LIQUID GLASS REMOTE</div>
-                <h1>AnyDask</h1>
-                <p>$escapedReason</p>
-                ${if (chipsHtml.isNotEmpty()) "<div class='chips'>$chipsHtml</div>" else ""}
-                <input id="u" type="text" placeholder="http://100.x.y.z:8787/?token=..." value="$escapedFailed" />
-                <div class="row">
-                  <button class="btn" onclick="go()">Conectar</button>
-                </div>
-              </div>
-              <script>
-                function openUrl(u) { window.AnyDaskNative.openHostUrl(u); }
-                function go() {
-                  var v = document.getElementById('u').value.trim();
-                  if (!v) return;
-                  if (!/^https?:\/\//i.test(v)) v = 'http://' + v;
-                  window.AnyDaskNative.openHostUrl(v);
-                }
-              </script>
-            </body>
-            </html>
-        """.trimIndent()
-
-        runOnUiThread {
-            webView.loadDataWithBaseURL("about:blank", html, "text/html", "UTF-8", null)
-        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -305,11 +533,13 @@ class MainActivity : AppCompatActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (!pageLoadedOk) {
-            webView.stopLoading()
-            cancelLoadTimeout()
-            showOfflineHostPicker(webView.url ?: "", "Escolha uma máquina para conectar")
-            return
+        if (!pageLoadedOk || nativeOverlay.visibility == View.VISIBLE) {
+            if (!pageLoadedOk) {
+                webView.stopLoading()
+                cancelLoadTimeout()
+                showNativePicker(webView.url ?: "", "Escolha uma máquina ou informe outro endereço.")
+                return
+            }
         }
         if (webView.canGoBack()) {
             webView.goBack()
@@ -332,10 +562,7 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun openHostUrl(url: String) {
-            runOnUiThread {
-                saveKnownUrl(url)
-                webView.loadUrl(url)
-            }
+            startConnecting(url)
         }
 
         @JavascriptInterface

@@ -57,12 +57,12 @@ Voltar para [[00-INDEX]] | Ver arquitetura em [[01-ARCHITECTURE]] | Ver design e
   - [x] Benchmark ao vivo detectou timeout no `gemini-3-flash-preview` (>25s) e validou **`gemini-3.1-flash-lite` em 1.4s–1.7s** -> novo default + cadeia de fallback automática + timeout 16s + screenshot 1024px (~50KB)
   - [x] **Console ao Vivo Liquid Glass (`#aiLiveLog`)** abaixo da Dynamic Island + cronômetro ao vivo (`0.0s`) exibindo cada etapa, ação, saída e erro em tempo real
   - [x] **Hold-to-Talk nativo no Bot Flutuante** (`MainActivity.kt` `MediaRecorder` AAC `audio/mp4` sem depender de HTTPS + `#voiceHud` ao vivo): segura o Bot -> grava -> solta -> envia na hora para o Gemini agir!
-- [x] **Resiliência de Conexão & Escape da Tela de Carregamento (`v1.0.5`):**
+- [x] **Resiliência de Conexão & Escape da Tela de Carregamento (`v1.0.5` / `v1.0.6`):**
   - [x] Botões permanentes na tela de conexão (`Reconectar`, `Trocar Host`, `Editar`, `×`) + chips clicáveis dos hosts salvos + `AbortController` (7.5s) e watchdog de vídeo (10.5s) + `#hostsModal` em `z-index: 90`
-  - [x] Fallback nativo offline no Android (`MainActivity.kt` `v1.0.5`): timeout de 6.5s no carregamento HTTP + tela Liquid Glass embutida offline listando os hosts conhecidos para nunca travar ao reabrir o app com uma máquina desligada
+  - [x] Tela inicial e de recuperação 100% em Views Nativas Android (`MainActivity.kt` `v1.0.6`): elimina tela preta em aparelhos novos / migração Smart Switch (remove `LAYER_TYPE_HARDWARE` forçado no WebView e não depende de `loadDataWithBaseURL`)
 
 ### In Progress
-- [ ] Validação ao vivo da recuperação de conexão (`v1.0.5`) e futuras melhorias de auto-start 24/7
+- [ ] Instalação do APK `v1.0.6` no novo celular Samsung + login no Tailscale no aparelho novo
 
 ### Próximo Passo Imediato
 1. Rodar `bin\anydask-host.exe` neste Windows 11 para o usuário testar já no Android!

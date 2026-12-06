@@ -102,7 +102,7 @@ gradle assembleDebug --no-daemon
 ```
 
 ### Alternar entre Windows 11 e Mac no mesmo app
-Toque em **`Hosts`** na barra inferior -> **Adicionar máquina** -> informe o Nome, a URL Tailscale (`http://100.x.y.z:8787`) e o Token do outro computador. Depois basta 1 toque para alternar entre eles (e a barra troca automaticamente `Ctrl` / `Cmd`). Se uma máquina ficar offline ou cair durante o uso, a tela de conexão exibe os botões **`Reconectar`**, **`Trocar Host`**, **`Editar`** (`×` para sair) e chips rápidos de todos os seus hosts salvos — além de fallback offline nativo no APK (`v1.0.5`).
+Toque em **`Hosts`** na barra inferior -> **Adicionar máquina** -> informe o Nome, a URL Tailscale (`http://100.x.y.z:8787`) e o Token do outro computador. Depois basta 1 toque para alternar entre eles (e a barra troca automaticamente `Ctrl` / `Cmd`). Se uma máquina ficar offline, ou ao instalar o app em um celular novo, a tela nativa do APK (`v1.0.6`) permite digitar o endereço + token ou escolher outra máquina salva em 1 toque sem nunca travar em tela preta.
 
 ---
 
