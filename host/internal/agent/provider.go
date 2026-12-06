@@ -134,9 +134,9 @@ func SystemPrompt(req TurnRequest) string {
 		modeLine = "MODO VISÃO (imagem anexada, coords 0..1000: 0,0=topo-esq, 1000,1000=base-dir): prefira click_element(id) se listado; senão use left_click no centro visual."
 	}
 
-	mediaRule := `YouTube/mídia: foque o navegador -> clique na aba YouTube -> clique em "Reproduzir"/"Play" se listado, ou peça request_screenshot e clique/envie hotkey ["k"].`
+	mediaRule := `YouTube/vídeo: foque o navegador -> clique na aba YouTube via click_element -> depois clique no botão "Reproduzir"/"Play" (se listado em elementos) OU peça request_screenshot e clique diretamente no centro do player/botão Play. Evite mandar só hotkey ["k"] logo após clicar na barra de abas porque o foco do teclado pode não estar no player.`
 	if req.OSName == "windows" {
-		mediaRule += ` Para mídia geral, hotkey ["MediaPlayPause"] também funciona.`
+		mediaRule += ` Para pausar/tocar mídia geral em segundo plano, hotkey ["MediaPlayPause"] também funciona.`
 	}
 
 	audioRule := ""

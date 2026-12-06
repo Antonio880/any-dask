@@ -25,14 +25,14 @@ if (-not (Test-Path $ExePath)) {
 
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 
-# Small watchdog wrapper: keeps AnyDask alive in the interactive desktop session and logs output
+# Small watchdog wrapper: keeps AnyDask alive in the interactive desktop session with clean UTF-8 logs
 $watchdogCode = @"
 `$ErrorActionPreference = 'Continue'
 `$exe = '$ExePath'
 `$log = '$LogDir\host.log'
 while (`$true) {
-    Add-Content -Path `$log -Value ("`n[" + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + "] Iniciando AnyDask Host...")
-    & `$exe *>> `$log
+    [System.IO.File]::AppendAllText(`$log, "`r`n[" + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + "] Iniciando AnyDask Host...`r`n", [System.Text.Encoding]::UTF8)
+    cmd.exe /c "`"`$exe`" >> `"`$log`" 2>&1"
     Start-Sleep -Seconds 2
 }
 "@

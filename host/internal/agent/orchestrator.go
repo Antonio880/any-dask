@@ -270,9 +270,9 @@ func (o *Orchestrator) runLoop(
 			})
 		}
 
-		log.Printf("[agent] step %d [%s/%s %dms tok=%d+%d] -> %s (el=%d x=%d y=%d seq=%d reason=%q)",
-			step, mode, resp.Usage.ModelUsed, callMs, resp.Usage.PromptTokens, resp.Usage.OutputTokens,
-			act.Name, act.ElementID, act.X, act.Y, len(act.Actions), act.Reason)
+		log.Printf("[agent] step %d [els=%d %s/%s %dms tok=%d+%d] -> %s (el=%d x=%d y=%d keys=%v title=%q seq=%d reason=%q)",
+			step, len(sysInfo.Elements), mode, resp.Usage.ModelUsed, callMs, resp.Usage.PromptTokens, resp.Usage.OutputTokens,
+			act.Name, act.ElementID, act.X, act.Y, act.Keys, act.TitleContains, len(act.Actions), act.Reason)
 
 		if act.Name == "task_complete" {
 			summary := strings.TrimSpace(act.Summary)

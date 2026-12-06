@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"os/exec"
 	"strings"
 	"sync"
@@ -146,9 +147,9 @@ func SetClipboard(text string) error {
 
 // Persistent compiled-C# Windows UI Automation worker (~30-90ms BFS scan, zero external DLLs).
 var uiaScript = `
-$ErrorActionPreference = 'SilentlyContinue'
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-Add-Type -ReferencedAssemblies UIAutomationClient, UIAutomationTypes -TypeDefinition @"
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+Add-Type -ReferencedAssemblies UIAutomationClient, UIAutomationTypes, WindowsBase -TypeDefinition @"
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -159,6 +160,7 @@ using System.Windows.Automation;
 
 public class AnyDaskUIA {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 
     static readonly HashSet<string> Wanted = new HashSet<string> {
         "Button", "TabItem", "Hyperlink", "MenuItem", "Edit",
@@ -184,6 +186,10 @@ public class AnyDaskUIA {
         return sb.ToString().Trim();
     }
 
+    public static void Init() {
+        try { SetProcessDPIAware(); } catch {}
+    }
+
     public static string Scan(int maxCount) {
         try {
             IntPtr hwnd = GetForegroundWindow();
@@ -201,7 +207,7 @@ public class AnyDaskUIA {
             int id = 1;
             int visited = 0;
 
-            while (queue.Count > 0 && outList.Count < maxCount && visited < 900 && sw.ElapsedMilliseconds < 480) {
+            while (queue.Count > 0 && outList.Count < maxCount && visited < 1200 && sw.ElapsedMilliseconds < 480) {
                 var item = queue.Dequeue();
                 visited++;
                 try {
@@ -226,7 +232,7 @@ public class AnyDaskUIA {
                     if (item.Depth < 16 && outList.Count < maxCount) {
                         var child = walker.GetFirstChild(item.El);
                         int childCount = 0;
-                        while (child != null && childCount < 60 && queue.Count < 1400) {
+                        while (child != null && childCount < 60 && queue.Count < 1600) {
                             queue.Enqueue(new Node { El = child, Depth = item.Depth + 1 });
                             child = walker.GetNextSibling(child);
                             childCount++;
@@ -241,6 +247,8 @@ public class AnyDaskUIA {
     }
 }
 "@
+[AnyDaskUIA]::Init()
+$ErrorActionPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 [Console]::Out.WriteLine("READY")
 [Console]::Out.Flush()
@@ -294,10 +302,12 @@ func (w *winUIAWorker) ensureStarted() error {
 	case ok := <-readyCh:
 		if !ok {
 			_ = cmd.Process.Kill()
+			log.Printf("[osctx/uia] worker failed startup")
 			return fmt.Errorf("uia worker failed startup")
 		}
-	case <-time.After(4 * time.Second):
+	case <-time.After(6 * time.Second):
 		_ = cmd.Process.Kill()
+		log.Printf("[osctx/uia] worker startup timeout")
 		return fmt.Errorf("uia worker startup timeout")
 	}
 
@@ -305,6 +315,7 @@ func (w *winUIAWorker) ensureStarted() error {
 	w.stdin = inPipe
 	w.stdout = reader
 	w.ready = true
+	log.Printf("[osctx/uia] Windows UI Automation worker READY")
 	return nil
 }
 
