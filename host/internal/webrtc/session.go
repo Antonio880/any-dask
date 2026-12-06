@@ -18,6 +18,8 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
+type AIDefaultsProvider func() map[string]any
+
 type SessionManager struct {
 	streamer     *capture.Streamer
 	arbiter      *input.Arbiter
@@ -25,12 +27,13 @@ type SessionManager struct {
 	overlay      overlay.Overlay
 	fps          int
 	endpointsFn  func() []string
+	aiDefaultsFn AIDefaultsProvider
 
 	mu          sync.Mutex
 	activePeers int
 }
 
-func NewSessionManager(streamer *capture.Streamer, arbiter *input.Arbiter, orch *agent.Orchestrator, ov overlay.Overlay, fps int, endpointsFn func() []string) *SessionManager {
+func NewSessionManager(streamer *capture.Streamer, arbiter *input.Arbiter, orch *agent.Orchestrator, ov overlay.Overlay, fps int, endpointsFn func() []string, aiDefaultsFn AIDefaultsProvider) *SessionManager {
 	return &SessionManager{
 		streamer:     streamer,
 		arbiter:      arbiter,
@@ -38,6 +41,7 @@ func NewSessionManager(streamer *capture.Streamer, arbiter *input.Arbiter, orch 
 		overlay:      ov,
 		fps:          fps,
 		endpointsFn:  endpointsFn,
+		aiDefaultsFn: aiDefaultsFn,
 	}
 }
 
@@ -164,6 +168,7 @@ func (m *SessionManager) CreateAnswer(offer webrtc.SessionDescription) (*PeerSes
 
 			dc.OnOpen(func() {
 				sess.sendHostInfo()
+				sess.sendAIDefaults()
 			})
 			dc.OnMessage(func(msg webrtc.DataChannelMessage) {
 				sess.handleControlMessage(msg.Data)
@@ -271,20 +276,42 @@ func (s *PeerSession) sendHostInfo() {
 	if s.mgr.endpointsFn != nil {
 		endpoints = s.mgr.endpointsFn()
 	}
+	hasServerKey := false
+	if s.mgr.aiDefaultsFn != nil {
+		if cfg := s.mgr.aiDefaultsFn(); cfg != nil {
+			if k, ok := cfg["api_key"].(string); ok && strings.TrimSpace(k) != "" {
+				hasServerKey = true
+			}
+		}
+	}
 	s.SendControl("host.info", protocol.HostInfo{
-		Hostname:      host,
-		OS:            osName,
-		Arch:          runtime.GOARCH,
-		Width:         b.Width,
-		Height:        b.Height,
-		FPS:           s.mgr.fps,
-		Encoder:       s.mgr.streamer.EncoderName(),
-		CaptureMode:   s.mgr.streamer.CaptureMode(),
-		PrimaryMod:    primary,
-		ActiveDisplay: activeIdx,
-		Displays:      displays,
-		Endpoints:     endpoints,
+		Hostname:       host,
+		OS:             osName,
+		Arch:           runtime.GOARCH,
+		Width:          b.Width,
+		Height:         b.Height,
+		FPS:            s.mgr.fps,
+		Encoder:        s.mgr.streamer.EncoderName(),
+		CaptureMode:    s.mgr.streamer.CaptureMode(),
+		PrimaryMod:     primary,
+		ActiveDisplay:  activeIdx,
+		Displays:       displays,
+		Endpoints:      endpoints,
+		HasServerAIKey: hasServerKey,
 	})
+}
+
+func (s *PeerSession) sendAIDefaults() {
+	if s.mgr.aiDefaultsFn == nil {
+		return
+	}
+	cfg := s.mgr.aiDefaultsFn()
+	if cfg == nil {
+		return
+	}
+	if k, ok := cfg["api_key"].(string); ok && strings.TrimSpace(k) != "" {
+		s.SendControl("ai.defaults", cfg)
+	}
 }
 
 func (s *PeerSession) handleControlMessage(raw []byte) {
@@ -323,6 +350,29 @@ func (s *PeerSession) handleControlMessage(raw []byte) {
 		if err := json.Unmarshal(msg.Payload, &p); err != nil {
 			s.SendControl("ai.status", protocol.AIStatusPayload{State: "ERROR", Message: "Payload inválido"})
 			return
+		}
+		// Fallback to host's local ~/.anydask/ai-config.json if client hasn't synced the key yet
+		if strings.TrimSpace(p.APIKey) == "" && s.mgr.aiDefaultsFn != nil {
+			if cfg := s.mgr.aiDefaultsFn(); cfg != nil {
+				if k, ok := cfg["api_key"].(string); ok && strings.TrimSpace(k) != "" {
+					p.APIKey = strings.TrimSpace(k)
+					if strings.TrimSpace(p.Provider) == "" {
+						if pv, ok := cfg["provider"].(string); ok {
+							p.Provider = pv
+						}
+					}
+					if strings.TrimSpace(p.Model) == "" {
+						if md, ok := cfg["model"].(string); ok {
+							p.Model = md
+						}
+					}
+					if strings.TrimSpace(p.BaseURL) == "" {
+						if bu, ok := cfg["base_url"].(string); ok {
+							p.BaseURL = bu
+						}
+					}
+				}
+			}
 		}
 		if err := s.mgr.orchestrator.StartTask(p, s.SendControl); err != nil {
 			s.SendControl("ai.status", protocol.AIStatusPayload{State: "ERROR", Message: err.Error()})

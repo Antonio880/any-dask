@@ -106,18 +106,19 @@ type DisplayInfo struct {
 }
 
 type HostInfo struct {
-	Hostname      string        `json:"hostname"`
-	OS            string        `json:"os"` // "windows" | "macos" | "linux"
-	Arch          string        `json:"arch"`
-	Width         int           `json:"width"`
-	Height        int           `json:"height"`
-	FPS           int           `json:"fps"`
-	Encoder       string        `json:"encoder"`
-	CaptureMode   string        `json:"capture_mode"`
-	PrimaryMod    string        `json:"primary_mod"` // "Ctrl" or "Cmd"
-	ActiveDisplay int           `json:"active_display"`
-	Displays      []DisplayInfo `json:"displays"`
-	Endpoints     []string      `json:"endpoints,omitempty"` // All reachable URLs (LAN + Tailscale)
+	Hostname       string        `json:"hostname"`
+	OS             string        `json:"os"` // "windows" | "macos" | "linux"
+	Arch           string        `json:"arch"`
+	Width          int           `json:"width"`
+	Height         int           `json:"height"`
+	FPS            int           `json:"fps"`
+	Encoder        string        `json:"encoder"`
+	CaptureMode    string        `json:"capture_mode"`
+	PrimaryMod     string        `json:"primary_mod"` // "Ctrl" or "Cmd"
+	ActiveDisplay  int           `json:"active_display"`
+	Displays       []DisplayInfo `json:"displays"`
+	Endpoints      []string      `json:"endpoints,omitempty"` // All reachable URLs (LAN + Tailscale)
+	HasServerAIKey bool          `json:"has_server_ai_key,omitempty"`
 }
 
 type DisplaySwitchPayload struct {

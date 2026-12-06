@@ -82,7 +82,7 @@ func main() {
 	orchestrator := agent.NewOrchestrator(arbiter, providerFactory, desktopOverlay)
 	sessions := hostrtc.NewSessionManager(streamer, arbiter, orchestrator, desktopOverlay, *fps, func() []string {
 		return listHostEndpoints(port)
-	})
+	}, loadDefaultAIConfig)
 	go osctx.Warmup()
 
 	mux := http.NewServeMux()

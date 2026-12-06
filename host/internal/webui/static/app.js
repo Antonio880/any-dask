@@ -529,12 +529,16 @@
   }
 
   async function syncDefaultAIConfig(baseUrl, token) {
-    if (settings.apiKey) return;
+    if (settings.apiKey || !baseUrl || !token) return !!settings.apiKey;
     try {
-      const r = await fetch(`${baseUrl}/api/ai-defaults`, {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => { try { ctrl.abort(); } catch {} }, 2200);
+      const r = await fetch(`${baseUrl}/api/ai-defaults?token=${encodeURIComponent(token)}`, {
         headers: { "X-AnyDask-Token": token },
+        signal: ctrl.signal,
       });
-      if (!r.ok) return;
+      clearTimeout(t);
+      if (!r.ok) return false;
       const d = await r.json();
       if (d && d.api_key) {
         settings.provider = d.provider || settings.provider;
@@ -542,8 +546,25 @@
         settings.apiKey = d.api_key;
         if (d.base_url) settings.baseUrl = d.base_url;
         saveSettings();
+        return true;
       }
     } catch {}
+    return false;
+  }
+
+  async function syncDefaultAIConfigFromAnyHost() {
+    if (settings.apiKey) return true;
+    if (currentHost && currentHost.url && currentHost.token) {
+      if (await syncDefaultAIConfig(currentHost.url, currentHost.token)) return true;
+    }
+    for (const h of savedHosts) {
+      if (!h || !h.token) continue;
+      const urls = Array.isArray(h.urls) && h.urls.length > 0 ? h.urls : [h.url];
+      for (const u of urls) {
+        if (await syncDefaultAIConfig(u, h.token)) return true;
+      }
+    }
+    return false;
   }
 
   // ==================== WEBRTC CONNECTION + HAPPY EYEBALLS + SILENT AUTO-RECONNECT ====================
@@ -832,7 +853,7 @@
       upsertHost({ name: currentHost.name, url: baseUrl, urls: currentHost.urls, token, os: currentHost.os });
       saveLastHost(currentHost);
       renderConnectQuickHosts();
-      syncDefaultAIConfig(baseUrl, token);
+      syncDefaultAIConfigFromAnyHost();
       syncPeersWithHost(baseUrl, token);
       if (window.AnyDaskNative && window.AnyDaskNative.rememberHostUrl) {
         try { window.AnyDaskNative.rememberHostUrl(`${baseUrl}/?token=${encodeURIComponent(token)}`); } catch {}
@@ -1245,6 +1266,18 @@
           });
           saveLastHost(currentHost);
           syncPeersWithHost(currentHost.url, currentHost.token);
+        }
+        break;
+      }
+      case "ai.defaults": {
+        const d = msg.payload || {};
+        if (!settings.apiKey && d.api_key) {
+          settings.provider = d.provider || settings.provider;
+          settings.model = d.model || settings.model;
+          settings.apiKey = d.api_key;
+          if (d.base_url) settings.baseUrl = d.base_url;
+          saveSettings();
+          showToast("Chave de IA sincronizada automaticamente", 2200);
         }
         break;
       }
@@ -1786,10 +1819,13 @@
   });
 
   // ==================== AI TASK DISPATCH ====================
-  function dispatchAITask(prompt, audioBase64 = "", audioMimeType = "") {
+  async function dispatchAITask(prompt, audioBase64 = "", audioMimeType = "") {
     prompt = (prompt || "").trim();
     if (!prompt && !audioBase64) return;
-    if (!settings.apiKey) {
+    if (!settings.apiKey && !hostInfo.has_server_ai_key) {
+      await syncDefaultAIConfigFromAnyHost();
+    }
+    if (!settings.apiKey && !hostInfo.has_server_ai_key) {
       showToast("Configure sua API Key primeiro nas Configurações", 3200);
       openSettingsModal();
       return;
