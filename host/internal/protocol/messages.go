@@ -117,6 +117,7 @@ type HostInfo struct {
 	PrimaryMod    string        `json:"primary_mod"` // "Ctrl" or "Cmd"
 	ActiveDisplay int           `json:"active_display"`
 	Displays      []DisplayInfo `json:"displays"`
+	Endpoints     []string      `json:"endpoints,omitempty"` // All reachable URLs (LAN + Tailscale)
 }
 
 type DisplaySwitchPayload struct {

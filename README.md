@@ -84,6 +84,22 @@ Depois feche (`Ctrl+C`) e execute `./start-anydask-mac.sh` novamente.
    - **Mac Mini / MacBook:** *Ajustes do Sistema -> Energia* -> ative **"Impedir repouso automático quando a tela estiver desligada"** (ou rode `caffeinate -di &`). Se o Mac Mini ficar sem monitor físico (*headless*), use o app gratuito **BetterDisplay** ou um HDMI Dummy Plug.
    - **Tailscale permanente:** em `https://login.tailscale.com/admin/machines` -> clique em `...` em cada máquina -> **"Disable key expiry"** (remove a expiração padrão de 180 dias).
 
+### 3.1 Deixar Rodando Automaticamente ao Ligar o Computador (Auto-Start + Anti-Sleep)
+
+O próprio Host Agent já mantém o computador acordado para conexões (deixando o monitor físico desligar normalmente; use `--allow-sleep` se quiser desativar). Para não precisar abrir terminal nunca mais:
+
+- **Windows 11 (sessão interativa com auto-restart):**
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\install-autostart-win.ps1
+  # Para remover depois: powershell -ExecutionPolicy Bypass -File .\install-autostart-win.ps1 -Uninstall
+  ```
+- **Mac Mini / MacBook (`LaunchAgent` com `KeepAlive`):**
+  ```bash
+  chmod +x install-autostart-mac.sh
+  ./install-autostart-mac.sh
+  # Para remover depois: ./install-autostart-mac.sh --uninstall
+  ```
+
 ---
 
 ## 4. Aplicativo Android Nativo (`AnyDask.apk`)
@@ -102,8 +118,11 @@ gradle assembleDebug --no-daemon
 # APK gerado em: android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-### Alternar entre Windows 11 e Mac no mesmo app
-Toque em **`Hosts`** na barra inferior -> **Adicionar máquina** -> informe o Nome, a URL Tailscale (`http://100.x.y.z:8787`) e o Token do outro computador. Depois basta 1 toque para alternar entre eles (e a barra troca automaticamente `Ctrl` / `Cmd`). Se uma máquina ficar offline, ou ao instalar o app em um celular novo, a tela nativa do APK (`v1.0.6`) permite digitar o endereço + token ou escolher outra máquina salva em 1 toque sem nunca travar em tela preta.
+### Alternar entre Windows 11 e Mac no mesmo app (Cofre Unificado + LAN/Tailscale Automático)
+Toque em **`Hosts`** na barra inferior -> **Adicionar máquina** -> informe o Nome, a URL Tailscale (`http://100.x.y.z:8787`) e o Token do outro computador. A partir do APK **`v1.0.7`**:
+- Todas as máquinas, tokens e a API Key ficam salvos no **cofre nativo do Android** (não se perdem ao alternar entre PC e Mac) e sincronizados em `~/.anydask/peers.json`.
+- Cada máquina guarda automaticamente suas rotas **LAN + Tailscale** e escolhe em paralelo a rota mais rápida (LAN em casa, Tailscale na rua).
+- Ao desbloquear o celular ou trocar entre Wi-Fi e 4G/5G, o app faz **reconexão silenciosa automática** sem interromper o último frame.
 
 ---
 
@@ -166,5 +185,5 @@ Ou configure diretamente no celular tocando em **Configurações** (suporta **Ge
 
 ## Flags Opcionais do Host Agent
 ```text
-anydask-host --addr :8787 --fps 60 --bitrate 6500 --encoder "" --token "" --no-overlay
+anydask-host --addr :8787 --fps 60 --bitrate 6500 --encoder "" --token "" --no-overlay --allow-sleep
 ```

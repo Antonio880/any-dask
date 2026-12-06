@@ -10,7 +10,7 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" href="/icon.svg" type="image/svg+xml" />
   <title>AnyDask Remote + AI</title>
-  <link rel="stylesheet" href="/styles.css?v=10" />
+  <link rel="stylesheet" href="/styles.css?v=11" />
 </head>
 <body>
   <!-- Fullscreen WebRTC Video Viewport -->
@@ -90,6 +90,14 @@
         <button id="btnManualConnect" class="btn-primary">Conectar</button>
       </div>
     </div>
+  </div>
+
+  <!-- Subtle non-blocking Reconnecting Pill (keeps last video frame visible during brief Wi-Fi/5G drops) -->
+  <div id="reconnectPill" class="reconnect-pill glass-regular hidden" role="status" aria-live="polite">
+    <span class="reconnect-dot"></span>
+    <span id="reconnectPillText" class="reconnect-text">Reconectando...</span>
+    <button id="btnReconnectHosts" class="reconnect-btn">Hosts</button>
+    <button id="btnReconnectCancel" class="reconnect-btn is-muted" aria-label="Cancelar">&times;</button>
   </div>
 
   <!-- Top Dynamic Island Pill + Live AI Activity Feed (shows everything the AI is doing in real time!) -->
@@ -351,6 +359,6 @@
   <!-- Toast feedback -->
   <div id="toast" class="toast glass-thin hidden"></div>
 
-  <script src="/app.js?v=10"></script>
+  <script src="/app.js?v=11"></script>
 </body>
 </html>

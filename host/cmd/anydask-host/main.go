@@ -36,7 +36,15 @@ func main() {
 	ffmpegPath := flag.String("ffmpeg", "", "Optional full path to ffmpeg binary")
 	tokenFlag := flag.String("token", "", "Optional fixed auth token (auto-generated & persisted if omitted)")
 	noOverlay := flag.Bool("no-overlay", false, "Disable Liquid Glass desktop visual overlay")
+	allowSleep := flag.Bool("allow-sleep", false, "Allow OS idle sleep while host is running")
 	flag.Parse()
+
+	if !*allowSleep {
+		stopSleep := osctx.PreventSleep()
+		defer stopSleep()
+	}
+
+	port := parsePort(*addr)
 
 	token, err := loadOrCreateToken(*tokenFlag)
 	if err != nil {
@@ -72,7 +80,9 @@ func main() {
 	}
 
 	orchestrator := agent.NewOrchestrator(arbiter, providerFactory, desktopOverlay)
-	sessions := hostrtc.NewSessionManager(streamer, arbiter, orchestrator, desktopOverlay, *fps)
+	sessions := hostrtc.NewSessionManager(streamer, arbiter, orchestrator, desktopOverlay, *fps, func() []string {
+		return listHostEndpoints(port)
+	})
 	go osctx.Warmup()
 
 	mux := http.NewServeMux()
@@ -101,8 +111,37 @@ func main() {
 			"fps":          *fps,
 			"encoder":      streamer.EncoderName(),
 			"capture_mode": streamer.CaptureMode(),
+			"endpoints":    listHostEndpoints(port),
 			"ts":           time.Now().UnixMilli(),
 		})
+	}))
+
+	// Peer vault sync (~/.anydask/peers.json) so new phones or multi-origin sessions never lose saved hosts
+	mux.HandleFunc("/api/peers", withCORS(func(w http.ResponseWriter, r *http.Request) {
+		reqToken := r.Header.Get("X-AnyDask-Token")
+		if reqToken == "" {
+			reqToken = r.URL.Query().Get("token")
+		}
+		if reqToken != token {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			writeJSON(w, http.StatusOK, map[string]any{"hosts": loadPeers()})
+		case http.MethodPost:
+			var body struct {
+				Hosts []peerEntry `json:"hosts"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, "invalid json", http.StatusBadRequest)
+				return
+			}
+			merged := mergeAndSavePeers(body.Hosts)
+			writeJSON(w, http.StatusOK, map[string]any{"hosts": merged})
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
 	}))
 
 	// Serve default AI config stored locally in ~/.anydask/ai-config.json (protected by pairing token)
@@ -300,6 +339,146 @@ func printBanner(addr, token string, bounds input.ScreenBounds, displays []proto
 	fmt.Println("================================================================")
 }
 
+type peerEntry struct {
+	Name  string   `json:"name"`
+	URL   string   `json:"url"`
+	URLs  []string `json:"urls,omitempty"`
+	Token string   `json:"token"`
+	OS    string   `json:"os,omitempty"`
+}
+
+func peersFilePath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	dir := filepath.Join(home, ".anydask")
+	_ = os.MkdirAll(dir, 0o700)
+	return filepath.Join(dir, "peers.json")
+}
+
+func loadPeers() []peerEntry {
+	p := peersFilePath()
+	if p == "" {
+		return []peerEntry{}
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return []peerEntry{}
+	}
+	b = []byte(strings.TrimPrefix(string(b), "\uFEFF"))
+	var list []peerEntry
+	if json.Unmarshal(b, &list) != nil {
+		return []peerEntry{}
+	}
+	return list
+}
+
+func normalizePeerURL(u string) string {
+	return strings.TrimRight(strings.TrimSpace(u), "/")
+}
+
+func mergeAndSavePeers(incoming []peerEntry) []peerEntry {
+	existing := loadPeers()
+	out := make([]peerEntry, 0, len(existing)+len(incoming))
+	findIdx := func(p peerEntry) int {
+		pTok := strings.TrimSpace(p.Token)
+		pURL := normalizePeerURL(p.URL)
+		for i, cur := range out {
+			if pTok != "" && cur.Token == pTok {
+				return i
+			}
+			if pURL != "" && normalizePeerURL(cur.URL) == pURL {
+				return i
+			}
+			for _, u := range cur.URLs {
+				if pURL != "" && normalizePeerURL(u) == pURL {
+					return i
+				}
+			}
+		}
+		return -1
+	}
+	mergeOne := func(p peerEntry) {
+		p.URL = normalizePeerURL(p.URL)
+		p.Token = strings.TrimSpace(p.Token)
+		p.Name = strings.TrimSpace(p.Name)
+		if p.URL == "" || p.Token == "" {
+			return
+		}
+		urlSet := map[string]bool{p.URL: true}
+		urls := []string{p.URL}
+		for _, u := range p.URLs {
+			u = normalizePeerURL(u)
+			if u != "" && !urlSet[u] {
+				urlSet[u] = true
+				urls = append(urls, u)
+			}
+		}
+		p.URLs = urls
+
+		if idx := findIdx(p); idx >= 0 {
+			cur := out[idx]
+			if p.Name != "" && !strings.HasPrefix(p.Name, "http") {
+				cur.Name = p.Name
+			}
+			if p.OS != "" {
+				cur.OS = p.OS
+			}
+			if p.Token != "" {
+				cur.Token = p.Token
+			}
+			cur.URL = p.URL
+			seen := map[string]bool{}
+			mergedURLs := []string{}
+			for _, u := range append(cur.URLs, p.URLs...) {
+				u = normalizePeerURL(u)
+				if u != "" && !seen[u] {
+					seen[u] = true
+					mergedURLs = append(mergedURLs, u)
+				}
+			}
+			cur.URLs = mergedURLs
+			out[idx] = cur
+		} else {
+			out = append(out, p)
+		}
+	}
+	for _, e := range existing {
+		mergeOne(e)
+	}
+	for _, inc := range incoming {
+		mergeOne(inc)
+	}
+	if p := peersFilePath(); p != "" {
+		if b, err := json.MarshalIndent(out, "", "  "); err == nil {
+			_ = os.WriteFile(p, b, 0o600)
+		}
+	}
+	return out
+}
+
+func parsePort(addr string) string {
+	port := strings.TrimPrefix(addr, ":")
+	if strings.Contains(addr, ":") {
+		parts := strings.Split(addr, ":")
+		port = parts[len(parts)-1]
+	}
+	if port == "" {
+		return "8787"
+	}
+	return port
+}
+
+func listHostEndpoints(port string) []string {
+	ips := listLocalIPs()
+	out := make([]string, 0, len(ips))
+	for _, item := range ips {
+		out = append(out, fmt.Sprintf("http://%s:%s", item.ip, port))
+	}
+	return out
+}
+
 type ipEntry struct {
 	label string
 	ip    string
@@ -315,6 +494,10 @@ func listLocalIPs() []ipEntry {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
 		}
+		lower := strings.ToLower(iface.Name)
+		if strings.Contains(lower, "vethernet") || strings.Contains(lower, "wsl") || strings.Contains(lower, "docker") || strings.Contains(lower, "virtualbox") || strings.Contains(lower, "vmware") {
+			continue
+		}
 		addrs, _ := iface.Addrs()
 		for _, a := range addrs {
 			ipNet, ok := a.(*net.IPNet)
@@ -323,6 +506,10 @@ func listLocalIPs() []ipEntry {
 			}
 			ip4 := ipNet.IP.To4()
 			if ip4 == nil {
+				continue
+			}
+			// Skip APIPA link-local 169.254.x.x
+			if ip4[0] == 169 && ip4[1] == 254 {
 				continue
 			}
 			s := ip4.String()

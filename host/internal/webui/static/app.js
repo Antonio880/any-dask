@@ -38,9 +38,66 @@
   const cstepIce = document.getElementById("cstepIce");
   const cstepVideo = document.getElementById("cstepVideo");
 
+  const reconnectPill = document.getElementById("reconnectPill");
+  const reconnectPillText = document.getElementById("reconnectPillText");
+  const btnReconnectHosts = document.getElementById("btnReconnectHosts");
+  const btnReconnectCancel = document.getElementById("btnReconnectCancel");
+
   let connectSeq = 0;
   let connectAbortCtrl = null;
   let connectWatchdog = null;
+  let reconnectTimer = null;
+  let disconnectGraceTimer = null;
+  let resumeCheckTimer = null;
+  let reconnectAttempts = 0;
+  let hasEverRenderedVideo = false;
+  let userManuallyCancelled = false;
+  let lastPongMs = 0;
+  const MAX_SILENT_RECONNECTS = 6;
+  const RECONNECT_BACKOFF_MS = [700, 1400, 2200, 3200, 4000, 5000];
+
+  function hideReconnectPill() {
+    if (reconnectPill) reconnectPill.classList.add("hidden");
+  }
+
+  function showReconnectPill(text) {
+    if (!reconnectPill) return;
+    if (reconnectPillText) reconnectPillText.textContent = text;
+    reconnectPill.classList.remove("hidden");
+  }
+
+  function clearReconnectTimers() {
+    clearTimeout(reconnectTimer);
+    clearTimeout(disconnectGraceTimer);
+    clearTimeout(resumeCheckTimer);
+    reconnectTimer = null;
+    disconnectGraceTimer = null;
+    resumeCheckTimer = null;
+  }
+
+  if (btnReconnectHosts) {
+    btnReconnectHosts.addEventListener("click", () => {
+      haptic(10);
+      userManuallyCancelled = true;
+      clearReconnectTimers();
+      hideReconnectPill();
+      renderHostsList();
+      document.getElementById("hostsModal").classList.remove("hidden");
+    });
+  }
+
+  if (btnReconnectCancel) {
+    btnReconnectCancel.addEventListener("click", () => {
+      haptic(10);
+      userManuallyCancelled = true;
+      clearReconnectTimers();
+      hideReconnectPill();
+      cancelPendingConnection(false);
+      connectOverlay.classList.remove("hidden");
+      connectStatusText.textContent = "Reconexão pausada. Toque em Reconectar ou escolha outra máquina.";
+      renderConnectQuickHosts();
+    });
+  }
 
   function setConnectStep(step) {
     // step: "signal" | "ice" | "video" | "ready"
@@ -64,6 +121,10 @@
   function revealVideoWhenReady() {
     if (video.videoWidth > 0 && video.videoHeight > 0) {
       clearTimeout(connectWatchdog);
+      hasEverRenderedVideo = true;
+      reconnectAttempts = 0;
+      clearReconnectTimers();
+      hideReconnectPill();
       video.classList.remove("is-loading");
       setConnectStep("ready");
       connectOverlay.classList.add("hidden");
@@ -83,11 +144,14 @@
     connectQuickHosts.classList.remove("hidden");
     savedHosts.forEach((h) => {
       const chip = document.createElement("button");
-      chip.className = "quick-host-chip" + (currentHost && currentHost.url === h.url ? " is-current" : "");
+      const isCur = currentHost && (currentHost.token === h.token || currentHost.url === h.url);
+      chip.className = "quick-host-chip" + (isCur ? " is-current" : "");
       chip.textContent = h.name || h.url.replace(/^https?:\/\//, "");
       chip.addEventListener("click", () => {
         haptic(10);
-        connectToHost(h.url, h.token, h.name);
+        userManuallyCancelled = false;
+        reconnectAttempts = 0;
+        connectToHost(h.url, h.token, h.name, { urls: h.urls });
       });
       connectQuickHosts.appendChild(chip);
     });
@@ -96,6 +160,8 @@
   function cancelPendingConnection(showForm = false) {
     connectSeq++;
     clearTimeout(connectWatchdog);
+    clearReconnectTimers();
+    hideReconnectPill();
     if (connectAbortCtrl) {
       try { connectAbortCtrl.abort(); } catch {}
       connectAbortCtrl = null;
@@ -111,6 +177,7 @@
   if (btnCancelConnect) {
     btnCancelConnect.addEventListener("click", () => {
       haptic(10);
+      userManuallyCancelled = true;
       cancelPendingConnection(false);
       connectOverlay.classList.add("hidden");
       showToast("Conexão cancelada — toque em Hosts para conectar");
@@ -120,8 +187,10 @@
   if (btnConnectRetry) {
     btnConnectRetry.addEventListener("click", () => {
       haptic(12);
+      userManuallyCancelled = false;
+      reconnectAttempts = 0;
       if (currentHost && currentHost.url && currentHost.token) {
-        connectToHost(currentHost.url, currentHost.token, currentHost.name);
+        connectToHost(currentHost.url, currentHost.token, currentHost.name, { urls: currentHost.urls });
       } else {
         connectForm.classList.remove("hidden");
       }
@@ -131,6 +200,7 @@
   if (btnConnectHosts) {
     btnConnectHosts.addEventListener("click", () => {
       haptic(10);
+      userManuallyCancelled = true;
       cancelPendingConnection(false);
       renderHostsList();
       document.getElementById("hostsModal").classList.remove("hidden");
@@ -226,48 +296,222 @@
     }
   }
 
-  // Settings (BYOK)
+  // ==================== UNIFIED NATIVE VAULT + MULTI-ENDPOINT HELPERS ====================
+  function normalizeBaseUrl(u) {
+    return String(u || "").trim().replace(/\/+$/, "");
+  }
+
+  function normalizeHostEntry(h) {
+    if (!h || !h.url) return null;
+    const base = normalizeBaseUrl(h.url);
+    if (!base.startsWith("http") || base.includes("100.x.y.z")) return null;
+    const seen = new Set([base]);
+    const urls = [base];
+    if (Array.isArray(h.urls)) {
+      for (const u of h.urls) {
+        const nu = normalizeBaseUrl(u);
+        if (nu.startsWith("http") && !nu.includes("100.x.y.z") && !seen.has(nu)) {
+          seen.add(nu);
+          urls.push(nu);
+        }
+      }
+    }
+    return {
+      name: String(h.name || "").trim() || base.replace(/^https?:\/\//, ""),
+      url: base,
+      urls,
+      token: String(h.token || "").trim(),
+      os: String(h.os || "").trim(),
+    };
+  }
+
+  function mergeHostLists(listA, listB) {
+    const out = [];
+    const findMatch = (item) =>
+      out.findIndex((cur) => {
+        if (item.token && cur.token && item.token === cur.token) return true;
+        if (item.url === cur.url) return true;
+        return cur.urls.some((u) => item.urls.includes(u));
+      });
+    const addOne = (raw) => {
+      const item = normalizeHostEntry(raw);
+      if (!item) return;
+      const idx = findMatch(item);
+      if (idx >= 0) {
+        const cur = out[idx];
+        const betterName =
+          item.name && !item.name.startsWith("http") && !/^\d+\.\d+\.\d+\.\d+/.test(item.name)
+            ? item.name
+            : cur.name;
+        const urls = Array.from(new Set([...cur.urls, ...item.urls]));
+        out[idx] = {
+          name: betterName || cur.name || item.name,
+          url: item.url || cur.url,
+          urls,
+          token: item.token || cur.token,
+          os: item.os || cur.os,
+        };
+      } else {
+        out.push(item);
+      }
+    };
+    (listA || []).forEach(addOne);
+    (listB || []).forEach(addOne);
+    return out;
+  }
+
+  // Settings (BYOK) — synced with unified Android Native Vault when running in APK
   const settings = loadSettings();
   let savedHosts = loadHosts();
 
   function loadSettings() {
+    let nativeObj = {};
+    let localObj = {};
     try {
-      const s = JSON.parse(localStorage.getItem("anydask_settings") || "{}");
-      const prov = s.provider || "gemini";
-      let mod = s.model || DEFAULT_MODELS[prov];
-      // Auto-upgrade legacy/lite Gemini models to gemini-3-flash-preview (1.1s with thinkingLevel=low + much better vision grounding!)
-      if (prov === "gemini" && (mod === "gemini-2.5-flash" || mod === "gemini-2.0-flash" || mod === "gemini-3.1-flash-lite")) {
-        mod = "gemini-3-flash-preview";
+      if (window.AnyDaskNative && window.AnyDaskNative.getSettingsJson) {
+        nativeObj = JSON.parse(window.AnyDaskNative.getSettingsJson() || "{}") || {};
       }
-      return {
-        provider: prov,
-        model: mod,
-        apiKey: s.apiKey || "",
-        baseUrl: s.baseUrl || "",
-        requireConfirm: s.requireConfirm !== false,
-        economyMode: s.economyMode !== false,
-        sensitivity: Number(s.sensitivity || 1.8),
-      };
-    } catch {
-      return { provider: "gemini", model: DEFAULT_MODELS.gemini, apiKey: "", baseUrl: "", requireConfirm: true, economyMode: true, sensitivity: 1.8 };
+    } catch {}
+    try {
+      localObj = JSON.parse(localStorage.getItem("anydask_settings") || "{}") || {};
+    } catch {}
+    const s = { ...localObj, ...nativeObj };
+    const prov = s.provider || "gemini";
+    let mod = s.model || DEFAULT_MODELS[prov];
+    if (prov === "gemini" && (mod === "gemini-2.5-flash" || mod === "gemini-2.0-flash" || mod === "gemini-3.1-flash-lite")) {
+      mod = "gemini-3-flash-preview";
     }
+    return {
+      provider: prov,
+      model: mod,
+      apiKey: s.apiKey || localObj.apiKey || "",
+      baseUrl: s.baseUrl || "",
+      requireConfirm: s.requireConfirm !== false,
+      economyMode: s.economyMode !== false,
+      sensitivity: Number(s.sensitivity || 1.8),
+    };
   }
 
   function saveSettings() {
-    localStorage.setItem("anydask_settings", JSON.stringify(settings));
+    const raw = JSON.stringify(settings);
+    try { localStorage.setItem("anydask_settings", raw); } catch {}
+    if (window.AnyDaskNative && window.AnyDaskNative.saveSettingsJson) {
+      try { window.AnyDaskNative.saveSettingsJson(raw); } catch {}
+    }
     updateQuickModelBadge();
   }
 
   function loadHosts() {
+    let nativeList = [];
+    let localList = [];
     try {
-      return JSON.parse(localStorage.getItem("anydask_hosts") || "[]");
-    } catch {
-      return [];
+      if (window.AnyDaskNative && window.AnyDaskNative.getSavedHostsJson) {
+        nativeList = JSON.parse(window.AnyDaskNative.getSavedHostsJson() || "[]") || [];
+      }
+    } catch {}
+    try {
+      localList = JSON.parse(localStorage.getItem("anydask_hosts") || "[]") || [];
+    } catch {}
+    const merged = mergeHostLists(nativeList, localList);
+    // Persist merged view back into both stores immediately so both stay in sync
+    if (merged.length > 0) {
+      const raw = JSON.stringify(merged);
+      try { localStorage.setItem("anydask_hosts", raw); } catch {}
+      if (window.AnyDaskNative && window.AnyDaskNative.saveHostsJson) {
+        try { window.AnyDaskNative.saveHostsJson(raw); } catch {}
+      }
     }
+    return merged;
   }
 
   function saveHosts() {
-    localStorage.setItem("anydask_hosts", JSON.stringify(savedHosts));
+    const raw = JSON.stringify(savedHosts);
+    try { localStorage.setItem("anydask_hosts", raw); } catch {}
+    if (window.AnyDaskNative && window.AnyDaskNative.saveHostsJson) {
+      try { window.AnyDaskNative.saveHostsJson(raw); } catch {}
+    }
+  }
+
+  function saveLastHost(h) {
+    const norm = normalizeHostEntry(h);
+    if (!norm) return;
+    const raw = JSON.stringify(norm);
+    try { localStorage.setItem("anydask_last_host", raw); } catch {}
+    if (window.AnyDaskNative && window.AnyDaskNative.saveLastHostJson) {
+      try { window.AnyDaskNative.saveLastHostJson(raw); } catch {}
+    }
+  }
+
+  function loadLastHost() {
+    try {
+      if (window.AnyDaskNative && window.AnyDaskNative.getLastHostJson) {
+        const raw = window.AnyDaskNative.getLastHostJson();
+        if (raw) {
+          const parsed = normalizeHostEntry(JSON.parse(raw));
+          if (parsed) return parsed;
+        }
+      }
+    } catch {}
+    try {
+      const raw = localStorage.getItem("anydask_last_host");
+      if (raw) return normalizeHostEntry(JSON.parse(raw));
+    } catch {}
+    return null;
+  }
+
+  function findSavedHost(url, token) {
+    const nu = normalizeBaseUrl(url);
+    return savedHosts.find((h) => (token && h.token === token) || h.url === nu || (h.urls && h.urls.includes(nu))) || null;
+  }
+
+  async function syncPeersWithHost(baseUrl, token) {
+    if (!baseUrl || !token) return;
+    try {
+      const r = await fetch(`${baseUrl}/api/peers`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-AnyDask-Token": token,
+        },
+        body: JSON.stringify({ hosts: savedHosts }),
+      });
+      if (!r.ok) return;
+      const d = await r.json();
+      if (d && Array.isArray(d.hosts) && d.hosts.length > 0) {
+        savedHosts = mergeHostLists(savedHosts, d.hosts);
+        saveHosts();
+        renderConnectQuickHosts();
+      }
+    } catch {}
+  }
+
+  // Happy Eyeballs: races all known endpoints (LAN + Tailscale) of a host in parallel and picks the fastest responder!
+  async function resolveFastestEndpoint(urls, timeoutMs = 1800) {
+    const clean = Array.from(new Set((urls || []).map(normalizeBaseUrl).filter((u) => u.startsWith("http") && !u.includes("100.x.y.z"))));
+    if (clean.length <= 1) return clean[0] || "";
+
+    const ctrls = clean.map(() => new AbortController());
+    const probes = clean.map((u, i) => {
+      const t = setTimeout(() => { try { ctrls[i].abort(); } catch {} }, timeoutMs);
+      return fetch(`${u}/api/health`, { method: "GET", cache: "no-store", signal: ctrls[i].signal })
+        .then((r) => {
+          clearTimeout(t);
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return u;
+        })
+        .catch((err) => {
+          clearTimeout(t);
+          throw err;
+        });
+    });
+
+    try {
+      const winner = await Promise.any(probes);
+      ctrls.forEach((c) => { try { c.abort(); } catch {} });
+      return winner;
+    } catch {
+      return clean[0];
+    }
   }
 
   function showToast(msg, duration = 2600) {
@@ -302,34 +546,136 @@
     } catch {}
   }
 
-  // ==================== WEBRTC CONNECTION ====================
-  async function connectToHost(baseUrl, token, label) {
+  // ==================== WEBRTC CONNECTION + HAPPY EYEBALLS + SILENT AUTO-RECONNECT ====================
+  function scheduleSilentReconnect(reasonLabel = "") {
+    if (userManuallyCancelled || !currentHost || !currentHost.token) return;
+    clearTimeout(reconnectTimer);
+    if (reconnectAttempts >= MAX_SILENT_RECONNECTS) {
+      hideReconnectPill();
+      hudMiniStats.textContent = "offline";
+      connectOverlay.classList.remove("hidden");
+      connectStatusText.textContent = `${currentHost.name} não respondeu após ${MAX_SILENT_RECONNECTS} tentativas. Toque em Reconectar ou troque de máquina.`;
+      renderConnectQuickHosts();
+      return;
+    }
+    const delay = RECONNECT_BACKOFF_MS[Math.min(reconnectAttempts, RECONNECT_BACKOFF_MS.length - 1)];
+    reconnectAttempts++;
+    const tag = reasonLabel ? ` (${reasonLabel})` : "";
+    showReconnectPill(`Reconectando em ${currentHost.name} (${reconnectAttempts}/${MAX_SILENT_RECONNECTS})${tag}...`);
+    reconnectTimer = setTimeout(() => {
+      if (userManuallyCancelled || !currentHost) return;
+      connectToHost(currentHost.url, currentHost.token, currentHost.name, {
+        silent: true,
+        urls: currentHost.urls,
+      });
+    }, delay);
+  }
+
+  function triggerResumeHealthCheck() {
+    if (userManuallyCancelled || !currentHost || !currentHost.token) return;
+    if (!connectOverlay.classList.contains("hidden") && !hasEverRenderedVideo) return;
+
+    const pcAlive = pc && (pc.connectionState === "connected" || pc.connectionState === "connecting");
+    const dcAlive = controlDC && controlDC.readyState === "open";
+    if (!pcAlive || !dcAlive) {
+      reconnectAttempts = 0;
+      scheduleSilentReconnect("retomando");
+      return;
+    }
+
+    // Probe live control channel: if no pong within 850ms after wake from sleep, reconnect silently!
+    const probeSentAt = Date.now();
+    sendControl("ping", null);
+    clearTimeout(resumeCheckTimer);
+    resumeCheckTimer = setTimeout(() => {
+      if (userManuallyCancelled || !currentHost) return;
+      if (lastPongMs < probeSentAt) {
+        reconnectAttempts = 0;
+        scheduleSilentReconnect("retomando");
+      }
+    }, 850);
+  }
+
+  // Invoked by Android MainActivity.onResume() when unlocking phone or returning to AnyDask
+  window.__onAppResume = () => {
+    triggerResumeHealthCheck();
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) triggerResumeHealthCheck();
+  });
+  window.addEventListener("online", () => {
+    if (!userManuallyCancelled && currentHost && (!pc || pc.connectionState !== "connected")) {
+      reconnectAttempts = 0;
+      scheduleSilentReconnect("rede restaurada");
+    }
+  });
+
+  async function connectToHost(baseUrl, token, label, opts = {}) {
+    const silent = !!opts.silent;
     const seq = ++connectSeq;
     clearTimeout(connectWatchdog);
+    clearTimeout(disconnectGraceTimer);
+    if (!silent) {
+      userManuallyCancelled = false;
+      reconnectAttempts = 0;
+      clearReconnectTimers();
+      hideReconnectPill();
+    }
     if (connectAbortCtrl) {
       try { connectAbortCtrl.abort(); } catch {}
     }
     disconnect();
-    baseUrl = baseUrl.replace(/\/+$/, "");
-    currentHost = { url: baseUrl, token, name: label || baseUrl };
 
-    video.classList.add("is-loading");
-    connectOverlay.classList.remove("hidden");
-    setConnectStep("signal");
-    connectStatusText.textContent = `Conectando em ${currentHost.name}...`;
-    connectForm.classList.add("hidden");
-    renderConnectQuickHosts();
+    baseUrl = normalizeBaseUrl(baseUrl);
+    const existing = findSavedHost(baseUrl, token);
+    const candidateUrls = Array.from(new Set([
+      baseUrl,
+      ...(opts.urls || []),
+      ...((existing && existing.urls) || []),
+    ].map(normalizeBaseUrl).filter((u) => u.startsWith("http") && !u.includes("100.x.y.z"))));
+
+    const displayName = (label && !label.startsWith("http")) ? label : (existing?.name || label || baseUrl);
+    currentHost = { url: baseUrl, urls: candidateUrls, token, name: displayName, os: existing?.os || "" };
+
+    if (!silent) {
+      video.classList.add("is-loading");
+      connectOverlay.classList.remove("hidden");
+      setConnectStep("signal");
+      connectStatusText.textContent = candidateUrls.length > 1
+        ? `Buscando rota mais rápida para ${currentHost.name}...`
+        : `Conectando em ${currentHost.name}...`;
+      connectForm.classList.add("hidden");
+      renderConnectQuickHosts();
+    } else {
+      showReconnectPill(`Reconectando em ${currentHost.name}...`);
+    }
+
+    // Happy Eyeballs: race LAN + Tailscale endpoints in parallel so home uses LAN and 4G/5G uses Tailscale automatically
+    if (candidateUrls.length > 1) {
+      const fastest = await resolveFastestEndpoint(candidateUrls, 1800);
+      if (seq !== connectSeq) return;
+      if (fastest) {
+        baseUrl = fastest;
+        currentHost.url = baseUrl;
+      }
+    }
+
+    if (!silent) {
+      connectStatusText.textContent = `Conectando em ${currentHost.name}...`;
+    }
 
     // Watchdog: never hang forever waiting for video or ICE
     connectWatchdog = setTimeout(() => {
       if (seq !== connectSeq) return;
-      if (!connectOverlay.classList.contains("hidden")) {
+      if (silent) {
+        scheduleSilentReconnect("timeout");
+      } else if (!connectOverlay.classList.contains("hidden")) {
         connectStatusText.textContent = `${currentHost.name} não respondeu. Tente reconectar ou troque de máquina.`;
         connectUrlInput.value = baseUrl;
         connectTokenInput.value = token;
         connectForm.classList.remove("hidden");
       }
-    }, 10500);
+    }, silent ? 7000 : 10500);
 
     try {
       pc = new RTCPeerConnection({ iceServers: [] });
@@ -352,8 +698,10 @@
           const ms = new MediaStream([ev.track]);
           video.srcObject = ms;
         }
-        setConnectStep("video");
-        connectStatusText.textContent = `Sincronizando vídeo 60fps...`;
+        if (!silent) {
+          setConnectStep("video");
+          connectStatusText.textContent = `Sincronizando vídeo 60fps...`;
+        }
         video.play().catch(() => {});
         revealVideoWhenReady();
       };
@@ -361,17 +709,21 @@
       pc.oniceconnectionstatechange = () => {
         if (!pc || seq !== connectSeq) return;
         const ist = pc.iceConnectionState;
-        if (ist === "checking") {
+        if (ist === "checking" && !silent) {
           setConnectStep("ice");
           connectStatusText.textContent = `Fechando túnel WebRTC com ${currentHost.name}...`;
         } else if (ist === "failed") {
           clearTimeout(connectWatchdog);
-          connectOverlay.classList.remove("hidden");
-          connectStatusText.textContent = `Falha no túnel WebRTC (${currentHost.name}). Verifique o Tailscale ou troque de host.`;
-          connectUrlInput.value = baseUrl;
-          connectTokenInput.value = token;
-          renderConnectQuickHosts();
-          connectForm.classList.remove("hidden");
+          if (hasEverRenderedVideo && !userManuallyCancelled) {
+            scheduleSilentReconnect("túnel");
+          } else {
+            connectOverlay.classList.remove("hidden");
+            connectStatusText.textContent = `Falha no túnel WebRTC (${currentHost.name}). Verifique o Tailscale ou troque de host.`;
+            connectUrlInput.value = baseUrl;
+            connectTokenInput.value = token;
+            renderConnectQuickHosts();
+            connectForm.classList.remove("hidden");
+          }
         }
       };
 
@@ -379,16 +731,44 @@
         if (!pc || seq !== connectSeq) return;
         const st = pc.connectionState;
         if (st === "connected") {
-          setConnectStep("video");
-          connectStatusText.textContent = `Conectado! Carregando primeiro frame...`;
-          showToast(`Conectado a ${currentHost.name}`);
-        } else if (st === "failed" || st === "disconnected") {
+          clearTimeout(disconnectGraceTimer);
+          reconnectAttempts = 0;
+          hideReconnectPill();
+          lastPongMs = Date.now();
+          if (!silent) {
+            setConnectStep("video");
+            connectStatusText.textContent = `Conectado! Carregando primeiro frame...`;
+            showToast(`Conectado a ${currentHost.name}`);
+          } else {
+            showToast(`Reconectado a ${currentHost.name}`, 1800);
+          }
+        } else if (st === "disconnected") {
+          hudMiniStats.textContent = "reconectando";
+          // Brief 900ms grace period: WebRTC often self-heals micro Wi-Fi hiccups without re-handshaking
+          clearTimeout(disconnectGraceTimer);
+          disconnectGraceTimer = setTimeout(() => {
+            if (seq !== connectSeq || userManuallyCancelled) return;
+            if (!pc || pc.connectionState === "disconnected" || pc.connectionState === "failed") {
+              if (hasEverRenderedVideo) {
+                scheduleSilentReconnect();
+              } else {
+                connectOverlay.classList.remove("hidden");
+                connectStatusText.textContent = `Conexão interrompida com ${currentHost.name}.`;
+                renderConnectQuickHosts();
+              }
+            }
+          }, 900);
+        } else if (st === "failed") {
           clearTimeout(connectWatchdog);
+          clearTimeout(disconnectGraceTimer);
           hudMiniStats.textContent = "offline";
-          connectOverlay.classList.remove("hidden");
-          connectStatusText.textContent = `Conexão interrompida com ${currentHost.name}.`;
-          renderConnectQuickHosts();
-          showToast("Conexão interrompida — toque em Reconectar ou Trocar Host", 3500);
+          if (hasEverRenderedVideo && !userManuallyCancelled) {
+            scheduleSilentReconnect();
+          } else {
+            connectOverlay.classList.remove("hidden");
+            connectStatusText.textContent = `Conexão interrompida com ${currentHost.name}.`;
+            renderConnectQuickHosts();
+          }
         }
       };
 
@@ -399,6 +779,7 @@
       // DataChannel 2: Ordered JSON control & AI agent orchestration
       controlDC = pc.createDataChannel("control", { ordered: true });
       controlDC.onopen = () => {
+        lastPongMs = Date.now();
         startPingLoop();
       };
       controlDC.onmessage = (ev) => handleControlMessage(ev.data);
@@ -420,7 +801,7 @@
       connectAbortCtrl = new AbortController();
       const signalTimeout = setTimeout(() => {
         try { connectAbortCtrl && connectAbortCtrl.abort(); } catch {}
-      }, 7500);
+      }, silent ? 5000 : 7500);
 
       let res;
       try {
@@ -447,18 +828,22 @@
       if (seq !== connectSeq || !pc) return;
       await pc.setRemoteDescription(answer);
 
-      // Remember host automatically & sync default AI key if configured on host
-      upsertHost({ name: currentHost.name, url: baseUrl, token });
-      localStorage.setItem("anydask_last_host", JSON.stringify({ url: baseUrl, token, name: currentHost.name }));
+      // Persist in unified Android Native Vault + localStorage & sync peers/AI defaults
+      upsertHost({ name: currentHost.name, url: baseUrl, urls: currentHost.urls, token, os: currentHost.os });
+      saveLastHost(currentHost);
       renderConnectQuickHosts();
       syncDefaultAIConfig(baseUrl, token);
-      // Persist working host URL inside Android native bridge so reopening offline recovers gracefully
+      syncPeersWithHost(baseUrl, token);
       if (window.AnyDaskNative && window.AnyDaskNative.rememberHostUrl) {
         try { window.AnyDaskNative.rememberHostUrl(`${baseUrl}/?token=${encodeURIComponent(token)}`); } catch {}
       }
     } catch (err) {
       if (seq !== connectSeq) return;
       clearTimeout(connectWatchdog);
+      if (silent && hasEverRenderedVideo && !userManuallyCancelled) {
+        scheduleSilentReconnect();
+        return;
+      }
       const friendly = err.name === "AbortError"
         ? `Tempo esgotado: ${currentHost.name} está offline ou inacessível.`
         : `Erro ao conectar: ${err.message}`;
@@ -478,12 +863,7 @@
   }
 
   function upsertHost(h) {
-    const idx = savedHosts.findIndex((x) => x.url === h.url);
-    if (idx >= 0) {
-      savedHosts[idx] = { ...savedHosts[idx], ...h };
-    } else {
-      savedHosts.push(h);
-    }
+    savedHosts = mergeHostLists(savedHosts, [h]);
     saveHosts();
   }
 
@@ -834,6 +1214,7 @@
 
     switch (msg.type) {
       case "pong": {
+        lastPongMs = Date.now();
         const clientTs = msg.payload?.client_ts;
         if (clientTs) {
           const rtt = Math.max(1, Date.now() - clientTs);
@@ -847,8 +1228,23 @@
         aiHostLabel.textContent = `${hostInfo.hostname} · ${hostInfo.os === "macos" ? "macOS" : "Win11"}`;
         updateDisplayButton();
         if (currentHost) {
-          currentHost.name = hostInfo.hostname;
-          upsertHost({ name: hostInfo.hostname, url: currentHost.url, token: currentHost.token, os: hostInfo.os });
+          currentHost.name = hostInfo.hostname || currentHost.name;
+          currentHost.os = hostInfo.os || currentHost.os;
+          const allUrls = Array.from(new Set([
+            currentHost.url,
+            ...(currentHost.urls || []),
+            ...(Array.isArray(hostInfo.endpoints) ? hostInfo.endpoints : []),
+          ].map(normalizeBaseUrl).filter((u) => u.startsWith("http") && !u.includes("100.x.y.z"))));
+          currentHost.urls = allUrls;
+          upsertHost({
+            name: currentHost.name,
+            url: currentHost.url,
+            urls: allUrls,
+            token: currentHost.token,
+            os: currentHost.os,
+          });
+          saveLastHost(currentHost);
+          syncPeersWithHost(currentHost.url, currentHost.token);
         }
         break;
       }
@@ -1627,11 +2023,16 @@
     }
     savedHosts.forEach((h, idx) => {
       const row = document.createElement("div");
-      row.className = "host-item" + (currentHost && currentHost.url === h.url ? " active" : "");
+      const isCur = currentHost && (currentHost.token === h.token || currentHost.url === h.url);
+      row.className = "host-item" + (isCur ? " active" : "");
+      const hasMulti = Array.isArray(h.urls) && h.urls.length > 1;
+      const routeInfo = hasMulti
+        ? `${h.urls.length} rotas (LAN + Tailscale) · ${h.url.replace(/^https?:\/\//, "")}`
+        : h.url.replace(/^https?:\/\//, "");
       row.innerHTML = `
         <div class="host-meta">
           <div class="host-name">${escapeHtml(h.name || "Host")}</div>
-          <div class="host-url">${escapeHtml(h.url)}</div>
+          <div class="host-url">${escapeHtml(routeInfo)}</div>
         </div>
         <div style="display:flex;gap:6px;">
           <button class="btn-primary" style="padding:7px 12px;font-size:12px;">Conectar</button>
@@ -1640,12 +2041,13 @@
       `;
       row.querySelector(".btn-primary").addEventListener("click", () => {
         document.getElementById("hostsModal").classList.add("hidden");
-        connectToHost(h.url, h.token, h.name);
+        connectToHost(h.url, h.token, h.name, { urls: h.urls });
       });
       row.querySelector(".icon-btn-sm").addEventListener("click", () => {
         savedHosts.splice(idx, 1);
         saveHosts();
         renderHostsList();
+        renderConnectQuickHosts();
       });
       list.appendChild(row);
     });
@@ -1658,15 +2060,21 @@
 
   document.getElementById("btnAddHost").addEventListener("click", () => {
     const name = document.getElementById("newHostName").value.trim() || "Máquina";
-    const url = document.getElementById("newHostUrl").value.trim();
+    let url = document.getElementById("newHostUrl").value.trim();
     const token = document.getElementById("newHostToken").value.trim();
     if (!url || !token) return showToast("Informe URL e Token");
-    upsertHost({ name, url: url.replace(/\/+$/, ""), token });
+    if (!/^https?:\/\//i.test(url)) url = `http://${url}`;
+    const cleanUrl = normalizeBaseUrl(url);
+    upsertHost({ name, url: cleanUrl, urls: [cleanUrl], token });
+    if (currentHost && currentHost.url && currentHost.token) {
+      syncPeersWithHost(currentHost.url, currentHost.token);
+    }
     document.getElementById("newHostName").value = "";
     document.getElementById("newHostUrl").value = "";
     document.getElementById("newHostToken").value = "";
     renderHostsList();
-    showToast("Máquina salva!");
+    renderConnectQuickHosts();
+    showToast("Máquina salva permanentemente!");
   });
 
   function updateQuickModelBadge() {
@@ -1737,19 +2145,24 @@
     const urlToken = params.get("token");
     if (urlToken) {
       // Clean token out of address bar for neatness
-      const cleanUrl = window.location.origin;
+      const cleanUrl = normalizeBaseUrl(window.location.origin);
       window.history.replaceState({}, "", "/");
-      connectToHost(cleanUrl, urlToken, window.location.hostname);
+      const known = findSavedHost(cleanUrl, urlToken);
+      connectToHost(cleanUrl, urlToken, known?.name || window.location.hostname, { urls: known?.urls });
       return;
     }
 
-    try {
-      const last = JSON.parse(localStorage.getItem("anydask_last_host") || "null");
-      if (last && last.url && last.token) {
-        connectToHost(last.url, last.token, last.name);
-        return;
-      }
-    } catch {}
+    const last = loadLastHost();
+    if (last && last.url && last.token) {
+      connectToHost(last.url, last.token, last.name, { urls: last.urls });
+      return;
+    }
+
+    if (savedHosts.length > 0) {
+      const h = savedHosts[0];
+      connectToHost(h.url, h.token, h.name, { urls: h.urls });
+      return;
+    }
 
     connectStatusText.textContent = "Informe o endereço e o token do seu Mac Mini ou Windows 11";
     connectUrlInput.value = window.location.origin;

@@ -70,9 +70,14 @@ Voltar para [[00-INDEX]] | Ver arquitetura em [[01-ARCHITECTURE]] | Ver design e
   - [x] Ferramentas dinâmicas (`CanonicalToolDefsFor`), clique determinístico por ID (`click_element`), escalada sob demanda (`request_screenshot`) e `run_sequence` (2–4 sub-ações por turno respeitando Kill Switch `< 10ms` e Guardrails)
   - [x] Benchmark ao vivo validado no Gemini (`~1.3s`, `1.216` tokens em modo texto com `run_sequence` 3-em-1 para YouTube vs `~4.000+` tokens/turno antes)
   - [x] Toggle **"Modo Econômico"** nas Configurações do celular (ativo por padrão) + telemetria em tempo real de modo (`Texto`/`Visão`), latência e tokens no Console ao Vivo
+- [x] **Persistência Permanente, Happy Eyeballs, Reconexão Silenciosa & Auto-Start (`v1.0.7`, ADR-009):**
+  - [x] Cofre nativo unificado no Android (`MainActivity.kt` `SharedPreferences`: `saved_hosts_json`, `saved_settings_json`, `last_host_json`) compartilhado entre todas as origens + sync `/api/peers` (`~/.anydask/peers.json`)
+  - [x] Múltiplos endpoints por máquina (`host.info.endpoints` LAN + Tailscale) com race paralelo **Happy Eyeballs** tanto no boot nativo quanto no JS + status online/offline ao vivo na tela nativa
+  - [x] Reconexão silenciosa automática (pílula discreta `#reconnectPill`, backoff rápido, retomada imediata em `MainActivity.onResume` / `visibilitychange` / `online`)
+  - [x] Anti-sleep nativo no Host (`SetThreadExecutionState` no Windows 11 / `caffeinate -i -s -w` no macOS) + scripts de Auto-Start (`install-autostart-win.ps1` e `install-autostart-mac.sh`)
 
 ### In Progress
-- [ ] Validação ao vivo pelo usuário do Modo Econômico Híbrido no Windows 11 e Mac Mini
+- [ ] Instalação do APK `v1.0.7` no celular e ativação do Auto-Start no PC Windows 11 e Mac Mini
 
 ### Próximo Passo Imediato
 1. Rodar `bin\anydask-host.exe` neste Windows 11 para o usuário testar já no Android!

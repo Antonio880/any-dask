@@ -175,4 +175,25 @@ Adotar uma arquitetura **Híbrida (Acessibilidade Primeiro + Visão sob Demanda)
 - **Positivas:** Redução medida de **~70% a ~89%** no total de tokens por tarefa (ex: trocar de aba + despausar YouTube em 1 turno de `1,3s` e `~1.295` tokens totais sem screenshot), cliques determinísticos sem errar alvo, e recuperação visual imediata quando necessário.
 - **Trade-off:** Em apps que não expõem controles à árvore de acessibilidade (jogos/canvas), o fallback automático aciona a visão diretamente no mesmo passo sem perder turnos.
 
+---
+
+## ADR-009: Cofre Nativo Unificado no Android, Happy Eyeballs (LAN + Tailscale) e Reconexão Silenciosa (`v1.0.7`)
+
+- **Data:** 2026-12-06
+- **Status:** Aprovado e Implementado
+
+### Contexto
+Como o WebView do Android isola `localStorage` por origem (`http://IP:8787`), ao alternar entre o PC (`100.116.123.106`) e o Mac Mini (`100.66.145.22`), o host salvo em uma origem desaparecia ao abrir a outra. Além disso, trocas de rede (Wi-Fi <-> 4G/5G) ou bloqueio de tela do celular exigiam reconexão manual, e o PC/Mac precisavam ser mantidos acordados e iniciados manualmente.
+
+### Decisão
+1. **Cofre Único Nativo no Android (`MainActivity.kt` `SharedPreferences`):** Armazenar `saved_hosts_json`, `saved_settings_json` e `last_host_json` nativamente no Android como fonte única de verdade, exposta ao `app.js` via `AnyDaskNative` (`getSavedHostsJson`/`saveHostsJson`/`getSettingsJson`/`saveSettingsJson`) e espelhada no Host via `/api/peers` (`~/.anydask/peers.json`).
+2. **Múltiplos Endpoints + Happy Eyeballs:** Cada host anuncia todas as suas URLs reais (LAN + Tailscale) em `host.info.endpoints` e `/api/health`. Ao conectar (no boot nativo e no JS), o app testa todos os endpoints em paralelo (`1,8s`) e escolhe automaticamente o mais rápido (LAN em casa, Tailscale no 4G/5G).
+3. **Reconexão Silenciosa + `onResume`:** Ao desbloquear o celular (`MainActivity.onResume` -> `window.__onAppResume`) ou sofrer micro-quedas de rede, o app faz um probe rápido (`850ms`) e reconecta silenciosamente em até 6 tentativas com backoff rápido mantendo o último frame sob uma pílula discreta (`#reconnectPill`) sem interromper o usuário nem degradar o P2P direto.
+4. **Host Sempre Vivo:** Anti-sleep nativo no próprio binário (`SetThreadExecutionState` no Windows 11; `caffeinate -i -s -w <pid>` no macOS — desativável com `--allow-sleep`) + instaladores de Auto-Start na sessão interativa (`install-autostart-win.ps1` e `install-autostart-mac.sh`).
+
+### Consequências
+- **Positivas:** Zero perda de hosts ou API Keys entre máquinas/redes; alternância transparente entre LAN e Tailscale; reconexão quase imperceptível após sleep/troca de rede mantendo 100% da latência P2P (`~10ms @ 60fps`).
+- **Trade-off:** Exige instalar o APK `v1.0.7` uma vez no celular para ativar o cofre nativo e o gancho `onResume`.
+
+
 

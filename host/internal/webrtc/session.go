@@ -24,18 +24,20 @@ type SessionManager struct {
 	orchestrator *agent.Orchestrator
 	overlay      overlay.Overlay
 	fps          int
+	endpointsFn  func() []string
 
 	mu          sync.Mutex
 	activePeers int
 }
 
-func NewSessionManager(streamer *capture.Streamer, arbiter *input.Arbiter, orch *agent.Orchestrator, ov overlay.Overlay, fps int) *SessionManager {
+func NewSessionManager(streamer *capture.Streamer, arbiter *input.Arbiter, orch *agent.Orchestrator, ov overlay.Overlay, fps int, endpointsFn func() []string) *SessionManager {
 	return &SessionManager{
 		streamer:     streamer,
 		arbiter:      arbiter,
 		orchestrator: orch,
 		overlay:      ov,
 		fps:          fps,
+		endpointsFn:  endpointsFn,
 	}
 }
 
@@ -265,6 +267,10 @@ func (s *PeerSession) sendHostInfo() {
 		osName = "macos"
 		primary = "Cmd"
 	}
+	var endpoints []string
+	if s.mgr.endpointsFn != nil {
+		endpoints = s.mgr.endpointsFn()
+	}
 	s.SendControl("host.info", protocol.HostInfo{
 		Hostname:      host,
 		OS:            osName,
@@ -277,6 +283,7 @@ func (s *PeerSession) sendHostInfo() {
 		PrimaryMod:    primary,
 		ActiveDisplay: activeIdx,
 		Displays:      displays,
+		Endpoints:     endpoints,
 	})
 }
 
