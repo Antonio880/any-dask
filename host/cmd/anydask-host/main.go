@@ -385,16 +385,15 @@ func mergeAndSavePeers(incoming []peerEntry) []peerEntry {
 		pTok := strings.TrimSpace(p.Token)
 		pURL := normalizePeerURL(p.URL)
 		for i, cur := range out {
-			if pTok != "" && cur.Token == pTok {
-				return i
+			// Two machines with different tokens are NEVER the same host
+			if pTok != "" && cur.Token != "" {
+				if cur.Token == pTok {
+					return i
+				}
+				continue
 			}
 			if pURL != "" && normalizePeerURL(cur.URL) == pURL {
 				return i
-			}
-			for _, u := range cur.URLs {
-				if pURL != "" && normalizePeerURL(u) == pURL {
-					return i
-				}
 			}
 		}
 		return -1
@@ -429,16 +428,9 @@ func mergeAndSavePeers(incoming []peerEntry) []peerEntry {
 				cur.Token = p.Token
 			}
 			cur.URL = p.URL
-			seen := map[string]bool{}
-			mergedURLs := []string{}
-			for _, u := range append(cur.URLs, p.URLs...) {
-				u = normalizePeerURL(u)
-				if u != "" && !seen[u] {
-					seen[u] = true
-					mergedURLs = append(mergedURLs, u)
-				}
+			if len(p.URLs) > 0 {
+				cur.URLs = p.URLs
 			}
-			cur.URLs = mergedURLs
 			out[idx] = cur
 		} else {
 			out = append(out, p)

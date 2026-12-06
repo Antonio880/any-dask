@@ -329,9 +329,11 @@
     const out = [];
     const findMatch = (item) =>
       out.findIndex((cur) => {
-        if (item.token && cur.token && item.token === cur.token) return true;
-        if (item.url === cur.url) return true;
-        return cur.urls.some((u) => item.urls.includes(u));
+        // Two machines with different tokens are NEVER the same host
+        if (item.token && cur.token) {
+          return item.token === cur.token;
+        }
+        return item.url === cur.url;
       });
     const addOne = (raw) => {
       const item = normalizeHostEntry(raw);
@@ -343,7 +345,9 @@
           item.name && !item.name.startsWith("http") && !/^\d+\.\d+\.\d+\.\d+/.test(item.name)
             ? item.name
             : cur.name;
-        const urls = Array.from(new Set([...cur.urls, ...item.urls]));
+        const urls = raw && raw._replaceUrls
+          ? item.urls
+          : Array.from(new Set([...cur.urls, ...item.urls]));
         out[idx] = {
           name: betterName || cur.name || item.name,
           url: item.url || cur.url,
@@ -460,8 +464,12 @@
   }
 
   function findSavedHost(url, token) {
+    if (token) {
+      const byTok = savedHosts.find((h) => h.token === token);
+      if (byTok) return byTok;
+    }
     const nu = normalizeBaseUrl(url);
-    return savedHosts.find((h) => (token && h.token === token) || h.url === nu || (h.urls && h.urls.includes(nu))) || null;
+    return savedHosts.find((h) => (!token || !h.token) && (h.url === nu || (h.urls && h.urls.includes(nu)))) || null;
   }
 
   async function syncPeersWithHost(baseUrl, token) {
@@ -800,10 +808,14 @@
       // DataChannel 2: Ordered JSON control & AI agent orchestration
       controlDC = pc.createDataChannel("control", { ordered: true });
       controlDC.onopen = () => {
+        if (seq !== connectSeq) return;
         lastPongMs = Date.now();
         startPingLoop();
       };
-      controlDC.onmessage = (ev) => handleControlMessage(ev.data);
+      controlDC.onmessage = (ev) => {
+        if (seq !== connectSeq) return;
+        handleControlMessage(ev.data);
+      };
 
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
@@ -1251,11 +1263,12 @@
         if (currentHost) {
           currentHost.name = hostInfo.hostname || currentHost.name;
           currentHost.os = hostInfo.os || currentHost.os;
-          const allUrls = Array.from(new Set([
-            currentHost.url,
-            ...(currentHost.urls || []),
-            ...(Array.isArray(hostInfo.endpoints) ? hostInfo.endpoints : []),
-          ].map(normalizeBaseUrl).filter((u) => u.startsWith("http") && !u.includes("100.x.y.z"))));
+          const hasAuthoritative = Array.isArray(hostInfo.endpoints) && hostInfo.endpoints.length > 0;
+          const allUrls = Array.from(new Set(
+            (hasAuthoritative ? [currentHost.url, ...hostInfo.endpoints] : [currentHost.url, ...(currentHost.urls || [])])
+              .map(normalizeBaseUrl)
+              .filter((u) => u.startsWith("http") && !u.includes("100.x.y.z"))
+          ));
           currentHost.urls = allUrls;
           upsertHost({
             name: currentHost.name,
@@ -1263,6 +1276,7 @@
             urls: allUrls,
             token: currentHost.token,
             os: currentHost.os,
+            _replaceUrls: hasAuthoritative,
           });
           saveLastHost(currentHost);
           syncPeersWithHost(currentHost.url, currentHost.token);
