@@ -153,3 +153,26 @@ Entregar primeiro um **Cliente Mobile PWA Fullscreen Apple Glass** servido diret
 - **Positivas:** Uso real no Android no Dia 1 via QR Code / "Adicionar à Tela Inicial" (fullscreen sem barra de URL); zero fricção de build APK inicial; Glassmorphism real sobre `<video>` com 60/120fps; suporta também abertura instantânea em qualquer dispositivo (Android, iPad, outro notebook).
 - **Trade-off:** Armazenamento de API Keys fica em `localStorage`/IndexedDB criptografado na sessão do navegador até a chegada do APK nativo com Android Keystore.
 
+---
+
+## ADR-008: Computer Use Híbrido — Acessibilidade Primeiro + Visão sob Demanda + Action Batching
+
+- **Data:** 2026-12-06
+- **Status:** Aprovado e Implementado
+
+### Contexto
+Enviar um screenshot `1280px` em todos os passos do agente de Computer Use consome ~3.000–4.000 tokens de entrada por turno (e frequentemente exige 3–5 turnos para tarefas simples como trocar de aba e despausar um vídeo), elevando o custo e a latência total, além de ainda sujeitar cliques pequenos (abas, botões estreitos) a erros de estimativa de pixel.
+
+### Decisão
+Adotar uma arquitetura **Híbrida (Acessibilidade Primeiro + Visão sob Demanda)** como padrão (`Modo Econômico`, configurável no celular):
+1. **Extração Nativa de UI em BFS:** No Windows 11, um worker persistente C# (`UIAutomationClient`, pré-aquecido no boot do Host) percorre a janela ativa em largura (BFS, limite 480ms) extraindo abas, botões, campos e links com coordenadas exatas; no macOS, o `AXUIElement` em CGo realiza o mesmo BFS in-process (`~10–25ms`).
+2. **Modo Texto/Acessibilidade + Ferramentas Dinâmicas:** Quando há >= 3 elementos interativos e o pedido não exige leitura visual explícita, o turno é enviado **sem screenshot** (`~1.216` tokens vs `~2.730–4.067` com imagem), expondo `click_element(id)` (precisão de pixel 100%) e omitindo cliques cegos por coordenada.
+3. **Visão sob Demanda & Fallback Automático:** O screenshot só é capturado quando: (a) o usuário desativa o Modo Econômico, (b) o pedido pede inspeção visual explícita ("explica o que está na tela", "erro visível"), (c) a janela expõe `< 3` elementos (canvas/jogos/vídeo fullscreen), (d) a ação anterior falhou ou repetiu, ou (e) o próprio modelo chama `request_screenshot`.
+4. **Action Batching (`run_sequence`):** Permite executar de 2 a 4 sub-ações óbvias num único turno (ex: clicar aba YouTube -> aguardar -> `hotkey ["k"]`), checando o Kill Switch (`< 10ms`) e os Guardrails antes de cada sub-ação.
+5. **Modelo Primário Validado por Benchmark:** Manter `gemini-3-flash-preview` com `thinkingLevel: "low"` como primário em todos os turnos (`~1.1–1.4s` estáveis e excelente uso de `run_sequence`), usando `gemini-3.1-flash-lite` (também com `thinkingLevel: "low"`) apenas como fallback de resiliência após benchmarks ao vivo mostrarem 503/latência 3–12s no lite.
+
+### Consequências
+- **Positivas:** Redução medida de **~70% a ~89%** no total de tokens por tarefa (ex: trocar de aba + despausar YouTube em 1 turno de `1,3s` e `~1.295` tokens totais sem screenshot), cliques determinísticos sem errar alvo, e recuperação visual imediata quando necessário.
+- **Trade-off:** Em apps que não expõem controles à árvore de acessibilidade (jogos/canvas), o fallback automático aciona a visão diretamente no mesmo passo sem perder turnos.
+
+

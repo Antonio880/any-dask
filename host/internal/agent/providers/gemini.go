@@ -21,7 +21,7 @@ type GeminiProvider struct {
 	client  *http.Client
 }
 
-// Primary: gemini-3-flash-preview with thinkingLevel="low" (~1.1s latency + strong visual grounding!)
+// Primary: gemini-3-flash-preview with thinkingLevel="low" (~1.0s latency + strong visual & tool precision).
 // Fallbacks: fast Gemini Lite models in case of congestion / 503.
 var geminiFallbackModels = []string{
 	"gemini-3-flash-preview",
@@ -49,11 +49,21 @@ func NewGemini(apiKey, model, baseURL string) *GeminiProvider {
 func (p *GeminiProvider) Name() string { return "gemini (" + p.Model + ")" }
 
 func (p *GeminiProvider) NextAction(ctx context.Context, req agent.TurnRequest) (agent.TurnResponse, error) {
-	candidates := []string{p.Model}
-	for _, fb := range geminiFallbackModels {
-		if fb != p.Model {
-			candidates = append(candidates, fb)
+	candidates := make([]string, 0, len(geminiFallbackModels)+1)
+	addUnique := func(m string) {
+		for _, c := range candidates {
+			if c == m {
+				return
+			}
 		}
+		candidates = append(candidates, m)
+	}
+
+	// Always try the configured primary model first (gemini-3-flash-preview ~1.0s with thinkingLevel=low)
+	// for reliable ~1s latency and smart tool batching, keeping flash-lite as fast fallback.
+	addUnique(p.Model)
+	for _, fb := range geminiFallbackModels {
+		addUnique(fb)
 	}
 
 	var lastErr error
@@ -63,7 +73,6 @@ func (p *GeminiProvider) NextAction(ctx context.Context, req agent.TurnRequest) 
 		}
 		resp, retryable, err := p.callModel(ctx, modelID, req)
 		if err == nil {
-			p.Model = modelID
 			return resp, nil
 		}
 		lastErr = err
@@ -75,7 +84,7 @@ func (p *GeminiProvider) NextAction(ctx context.Context, req agent.TurnRequest) 
 }
 
 func (p *GeminiProvider) callModel(ctx context.Context, modelID string, req agent.TurnRequest) (agent.TurnResponse, bool, error) {
-	defs := agent.CanonicalToolDefs()
+	defs := agent.CanonicalToolDefsFor(req.HasImage, len(req.Elements) > 0, req.NeedsAudioIntent())
 	funcDecls := make([]map[string]any, 0, len(defs))
 	for _, d := range defs {
 		funcDecls = append(funcDecls, map[string]any{
@@ -85,16 +94,19 @@ func (p *GeminiProvider) callModel(ctx context.Context, modelID string, req agen
 		})
 	}
 
-	parts := []map[string]any{
-		{
+	parts := make([]map[string]any, 0, 3)
+
+	// Attach screenshot ONLY when vision is active (saves ~1,000+ input tokens per Accessibility turn!)
+	if req.HasImage && req.ScreenshotB64 != "" {
+		parts = append(parts, map[string]any{
 			"inline_data": map[string]any{
 				"mime_type": "image/jpeg",
 				"data":      req.ScreenshotB64,
 			},
-		},
+		})
 	}
 
-	// Send audio whenever UserPrompt hasn't been transcribed yet (so voice intent is NEVER lost on Step 2+!)
+	// Send audio whenever UserPrompt hasn't been transcribed yet (so voice intent is never lost on Step 2+)
 	promptText := strings.TrimSpace(req.UserPrompt)
 	if req.AudioBase64 != "" && promptText == "" {
 		mime := req.AudioMimeType
@@ -107,19 +119,18 @@ func (p *GeminiProvider) callModel(ctx context.Context, modelID string, req agen
 				"data":      req.AudioBase64,
 			},
 		})
-		promptText = "(Ouça atentamente o áudio em português do Brasil anexado, preencha user_intent com o pedido em português e execute a ação na tela.)"
+		promptText = "(Ouça atentamente o áudio em português do Brasil anexado, preencha user_intent com o pedido em português e execute a ação ou peça request_screenshot se precisar ver a tela.)"
 	}
 
-	userText := fmt.Sprintf("Objetivo do usuário: %s\n\n%s\n\nPasso atual: %d/%d. Observe a imagem da tela (coordenadas de 0 a 1000) e chame EXATAMENTE UMA função em Português do Brasil.",
-		promptText, agent.HistorySummary(req.History), req.Step, req.MaxSteps)
+	userText := agent.BuildUserPromptText(req, promptText)
 	parts = append(parts, map[string]any{"text": userText})
 
 	genCfg := map[string]any{
 		"temperature":     0.1,
 		"maxOutputTokens": 512,
 	}
-	// Enable fast low-level thinking on Gemini 3 Flash (~1.1s response with high spatial precision!)
-	if strings.HasPrefix(modelID, "gemini-3") && !strings.Contains(modelID, "lite") {
+	// Cap thinking to "low" on all Gemini 3 models so every turn stays around ~1.0s with high precision
+	if strings.HasPrefix(modelID, "gemini-3") {
 		genCfg["thinkingConfig"] = map[string]any{
 			"thinkingLevel": "low",
 		}
@@ -190,12 +201,23 @@ func (p *GeminiProvider) callModel(ctx context.Context, modelID string, req agen
 				} `json:"parts"`
 			} `json:"content"`
 		} `json:"candidates"`
+		UsageMetadata struct {
+			PromptTokenCount     int `json:"promptTokenCount"`
+			CandidatesTokenCount int `json:"candidatesTokenCount"`
+			ThoughtsTokenCount   int `json:"thoughtsTokenCount"`
+		} `json:"usageMetadata"`
 	}
 	if err := json.Unmarshal(respBytes, &parsed); err != nil {
 		return agent.TurnResponse{}, false, err
 	}
 	if len(parsed.Candidates) == 0 {
 		return agent.TurnResponse{}, true, fmt.Errorf("gemini (%s) retornou resposta vazia", modelID)
+	}
+
+	usage := agent.TokenUsage{
+		PromptTokens: parsed.UsageMetadata.PromptTokenCount,
+		OutputTokens: parsed.UsageMetadata.CandidatesTokenCount + parsed.UsageMetadata.ThoughtsTokenCount,
+		ModelUsed:    modelID,
 	}
 
 	var thought string
@@ -211,7 +233,7 @@ func (p *GeminiProvider) callModel(ctx context.Context, modelID string, req agen
 				}
 			}
 			act.Name = part.FunctionCall.Name
-			return agent.TurnResponse{Thought: thought, Action: act}, false, nil
+			return agent.TurnResponse{Thought: thought, Action: act, Usage: usage}, false, nil
 		}
 	}
 
@@ -219,6 +241,7 @@ func (p *GeminiProvider) callModel(ctx context.Context, modelID string, req agen
 		return agent.TurnResponse{
 			Thought: thought,
 			Action:  agent.Action{Name: "task_complete", Summary: thought},
+			Usage:   usage,
 		}, false, nil
 	}
 	return agent.TurnResponse{}, false, fmt.Errorf("gemini (%s) não retornou ação", modelID)

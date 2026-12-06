@@ -509,6 +509,14 @@ func keyNameToVK(key string) (uint16, bool) {
 		return 0x7A, false
 	case "f12":
 		return 0x7B, false
+	case "mediaplaypause", "playpause":
+		return 0xB3, false
+	case "medianext", "nexttrack":
+		return 0xB0, false
+	case "mediaprev", "prevtrack":
+		return 0xB1, false
+	case "volumemute", "mute":
+		return 0xAD, false
 	}
 
 	runes := []rune(k)

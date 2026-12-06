@@ -63,11 +63,16 @@ Voltar para [[00-INDEX]] | Ver arquitetura em [[01-ARCHITECTURE]] | Ver design e
 - [x] **Computer Use v2 — Precisão Espacial, Voz Persistente & 100% Português:**
   - [x] Grounding nativo `0..1000` (`MapNorm1000`) + screenshots `1280px` com filtragem bilinear (abas de navegador perfeitamente legíveis)
   - [x] Fix da perda de intenção por voz após o Passo 1 (`user_intent` + reenvio do áudio enquanto `effectivePrompt == ""`)
-  - [x] Contexto de janelas abertas (`ListOpenWindows`) + nova ferramenta `focus_window` (Windows `SetForegroundWindow` + macOS `osascript`)
+  - [x] Contexto de janelas abertas (`ListOpenWindows`) + nova ferramenta `focus_window` (Windows `SetForegroundWindow` + `AttachThreadInput` + macOS `osascript`)
   - [x] `gemini-3-flash-preview` com `thinkingLevel: "low"` (`~1.1s/passo` com visão espacial superior) + fallback para `gemini-3.1-flash-lite` + prompts e ferramentas 100% em Português do Brasil
+- [x] **Computer Use v3 — Modo Econômico Híbrido (Acessibilidade Primeiro + Visão sob Demanda + Action Batching, ADR-008):**
+  - [x] Extrator nativo BFS da Árvore de Acessibilidade: worker persistente C# `UIAutomationClient` (pré-aquecido no boot via `osctx.Warmup()`) no Windows 11 + `AXUIElement` CGo BFS no macOS
+  - [x] Ferramentas dinâmicas (`CanonicalToolDefsFor`), clique determinístico por ID (`click_element`), escalada sob demanda (`request_screenshot`) e `run_sequence` (2–4 sub-ações por turno respeitando Kill Switch `< 10ms` e Guardrails)
+  - [x] Benchmark ao vivo validado no Gemini (`~1.3s`, `1.216` tokens em modo texto com `run_sequence` 3-em-1 para YouTube vs `~4.000+` tokens/turno antes)
+  - [x] Toggle **"Modo Econômico"** nas Configurações do celular (ativo por padrão) + telemetria em tempo real de modo (`Texto`/`Visão`), latência e tokens no Console ao Vivo
 
 ### In Progress
-- [ ] Validação ao vivo do Computer Use v2 no Windows 11 e Mac (ex: abrir aba do YouTube e despausar vídeo por voz)
+- [ ] Validação ao vivo pelo usuário do Modo Econômico Híbrido no Windows 11 e Mac Mini
 
 ### Próximo Passo Imediato
 1. Rodar `bin\anydask-host.exe` neste Windows 11 para o usuário testar já no Android!

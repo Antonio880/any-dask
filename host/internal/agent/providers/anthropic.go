@@ -35,10 +35,10 @@ func NewAnthropic(apiKey, model, baseURL string) *AnthropicProvider {
 	}
 }
 
-func (p *AnthropicProvider) Name() string { return "anthropic" }
+func (p *AnthropicProvider) Name() string { return "anthropic (" + p.Model + ")" }
 
 func (p *AnthropicProvider) NextAction(ctx context.Context, req agent.TurnRequest) (agent.TurnResponse, error) {
-	defs := agent.CanonicalToolDefs()
+	defs := agent.CanonicalToolDefsFor(req.HasImage, len(req.Elements) > 0, req.NeedsAudioIntent())
 	tools := make([]map[string]any, 0, len(defs))
 	for _, d := range defs {
 		tools = append(tools, map[string]any{
@@ -48,8 +48,23 @@ func (p *AnthropicProvider) NextAction(ctx context.Context, req agent.TurnReques
 		})
 	}
 
-	userText := fmt.Sprintf("Objetivo do usuário: %s\n\n%s\n\nPasso atual: %d/%d. Observe o screenshot anexado e chame EXATAMENTE UMA ferramenta para o próximo passo.",
-		req.UserPrompt, agent.HistorySummary(req.History), req.Step, req.MaxSteps)
+	userText := agent.BuildUserPromptText(req, strings.TrimSpace(req.UserPrompt))
+
+	content := make([]map[string]any, 0, 2)
+	if req.HasImage && req.ScreenshotB64 != "" {
+		content = append(content, map[string]any{
+			"type": "image",
+			"source": map[string]any{
+				"type":       "base64",
+				"media_type": "image/jpeg",
+				"data":       req.ScreenshotB64,
+			},
+		})
+	}
+	content = append(content, map[string]any{
+		"type": "text",
+		"text": userText,
+	})
 
 	body := map[string]any{
 		"model":      p.Model,
@@ -61,21 +76,8 @@ func (p *AnthropicProvider) NextAction(ctx context.Context, req agent.TurnReques
 		},
 		"messages": []map[string]any{
 			{
-				"role": "user",
-				"content": []map[string]any{
-					{
-						"type": "image",
-						"source": map[string]any{
-							"type":       "base64",
-							"media_type": "image/jpeg",
-							"data":       req.ScreenshotB64,
-						},
-					},
-					{
-						"type": "text",
-						"text": userText,
-					},
-				},
+				"role":    "user",
+				"content": content,
 			},
 		},
 	}
@@ -111,9 +113,19 @@ func (p *AnthropicProvider) NextAction(ctx context.Context, req agent.TurnReques
 			Name  string          `json:"name"`
 			Input json.RawMessage `json:"input"`
 		} `json:"content"`
+		Usage struct {
+			InputTokens  int `json:"input_tokens"`
+			OutputTokens int `json:"output_tokens"`
+		} `json:"usage"`
 	}
 	if err := json.Unmarshal(respBytes, &parsed); err != nil {
 		return agent.TurnResponse{}, err
+	}
+
+	usage := agent.TokenUsage{
+		PromptTokens: parsed.Usage.InputTokens,
+		OutputTokens: parsed.Usage.OutputTokens,
+		ModelUsed:    p.Model,
 	}
 
 	var thought string
@@ -127,7 +139,7 @@ func (p *AnthropicProvider) NextAction(ctx context.Context, req agent.TurnReques
 				return agent.TurnResponse{}, fmt.Errorf("failed parsing tool input %s: %w", block.Name, err)
 			}
 			act.Name = block.Name
-			return agent.TurnResponse{Thought: thought, Action: act}, nil
+			return agent.TurnResponse{Thought: thought, Action: act, Usage: usage}, nil
 		}
 	}
 
@@ -135,6 +147,7 @@ func (p *AnthropicProvider) NextAction(ctx context.Context, req agent.TurnReques
 		return agent.TurnResponse{
 			Thought: thought,
 			Action:  agent.Action{Name: "task_complete", Summary: thought},
+			Usage:   usage,
 		}, nil
 	}
 	return agent.TurnResponse{}, fmt.Errorf("anthropic returned no tool call")

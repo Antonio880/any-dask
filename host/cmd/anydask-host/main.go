@@ -20,6 +20,7 @@ import (
 	"github.com/anydask/host/internal/agent/providers"
 	"github.com/anydask/host/internal/capture"
 	"github.com/anydask/host/internal/input"
+	"github.com/anydask/host/internal/osctx"
 	"github.com/anydask/host/internal/overlay"
 	"github.com/anydask/host/internal/protocol"
 	hostrtc "github.com/anydask/host/internal/webrtc"
@@ -72,6 +73,7 @@ func main() {
 
 	orchestrator := agent.NewOrchestrator(arbiter, providerFactory, desktopOverlay)
 	sessions := hostrtc.NewSessionManager(streamer, arbiter, orchestrator, desktopOverlay, *fps)
+	go osctx.Warmup()
 
 	mux := http.NewServeMux()
 
@@ -204,6 +206,7 @@ func loadDefaultAIConfig() map[string]any {
 		"api_key":         "",
 		"base_url":        "",
 		"require_confirm": true,
+		"economy_mode":    true,
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {

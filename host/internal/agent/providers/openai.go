@@ -36,10 +36,10 @@ func NewOpenAICompat(apiKey, model, baseURL string) *OpenAICompatProvider {
 	}
 }
 
-func (p *OpenAICompatProvider) Name() string { return "openai" }
+func (p *OpenAICompatProvider) Name() string { return "openai (" + p.Model + ")" }
 
 func (p *OpenAICompatProvider) NextAction(ctx context.Context, req agent.TurnRequest) (agent.TurnResponse, error) {
-	defs := agent.CanonicalToolDefs()
+	defs := agent.CanonicalToolDefsFor(req.HasImage, len(req.Elements) > 0, req.NeedsAudioIntent())
 	tools := make([]map[string]any, 0, len(defs))
 	for _, d := range defs {
 		tools = append(tools, map[string]any{
@@ -52,8 +52,22 @@ func (p *OpenAICompatProvider) NextAction(ctx context.Context, req agent.TurnReq
 		})
 	}
 
-	userText := fmt.Sprintf("Objetivo do usuário: %s\n\n%s\n\nPasso atual: %d/%d. Analise a imagem da tela e chame EXATAMENTE UMA função.",
-		req.UserPrompt, agent.HistorySummary(req.History), req.Step, req.MaxSteps)
+	userText := agent.BuildUserPromptText(req, strings.TrimSpace(req.UserPrompt))
+
+	userContent := make([]map[string]any, 0, 2)
+	if req.HasImage && req.ScreenshotB64 != "" {
+		userContent = append(userContent, map[string]any{
+			"type": "image_url",
+			"image_url": map[string]any{
+				"url":    "data:image/jpeg;base64," + req.ScreenshotB64,
+				"detail": "high",
+			},
+		})
+	}
+	userContent = append(userContent, map[string]any{
+		"type": "text",
+		"text": userText,
+	})
 
 	body := map[string]any{
 		"model":       p.Model,
@@ -66,20 +80,8 @@ func (p *OpenAICompatProvider) NextAction(ctx context.Context, req agent.TurnReq
 				"content": agent.SystemPrompt(req),
 			},
 			{
-				"role": "user",
-				"content": []map[string]any{
-					{
-						"type": "image_url",
-						"image_url": map[string]any{
-							"url":    "data:image/jpeg;base64," + req.ScreenshotB64,
-							"detail": "high",
-						},
-					},
-					{
-						"type": "text",
-						"text": userText,
-					},
-				},
+				"role":    "user",
+				"content": userContent,
 			},
 		},
 	}
@@ -121,12 +123,22 @@ func (p *OpenAICompatProvider) NextAction(ctx context.Context, req agent.TurnReq
 				} `json:"tool_calls"`
 			} `json:"message"`
 		} `json:"choices"`
+		Usage struct {
+			PromptTokens     int `json:"prompt_tokens"`
+			CompletionTokens int `json:"completion_tokens"`
+		} `json:"usage"`
 	}
 	if err := json.Unmarshal(respBytes, &parsed); err != nil {
 		return agent.TurnResponse{}, err
 	}
 	if len(parsed.Choices) == 0 {
 		return agent.TurnResponse{}, fmt.Errorf("openai-compat returned no choices")
+	}
+
+	usage := agent.TokenUsage{
+		PromptTokens: parsed.Usage.PromptTokens,
+		OutputTokens: parsed.Usage.CompletionTokens,
+		ModelUsed:    p.Model,
 	}
 
 	msg := parsed.Choices[0].Message
@@ -138,13 +150,14 @@ func (p *OpenAICompatProvider) NextAction(ctx context.Context, req agent.TurnReq
 			return agent.TurnResponse{}, fmt.Errorf("openai-compat tool args parse error: %w", err)
 		}
 		act.Name = tc.Function.Name
-		return agent.TurnResponse{Thought: thought, Action: act}, nil
+		return agent.TurnResponse{Thought: thought, Action: act, Usage: usage}, nil
 	}
 
 	if thought != "" {
 		return agent.TurnResponse{
 			Thought: thought,
 			Action:  agent.Action{Name: "task_complete", Summary: thought},
+			Usage:   usage,
 		}, nil
 	}
 	return agent.TurnResponse{}, fmt.Errorf("openai-compat returned neither tool call nor text")

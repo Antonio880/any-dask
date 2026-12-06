@@ -245,10 +245,11 @@
         apiKey: s.apiKey || "",
         baseUrl: s.baseUrl || "",
         requireConfirm: s.requireConfirm !== false,
+        economyMode: s.economyMode !== false,
         sensitivity: Number(s.sensitivity || 1.8),
       };
     } catch {
-      return { provider: "gemini", model: DEFAULT_MODELS.gemini, apiKey: "", baseUrl: "", requireConfirm: true, sensitivity: 1.8 };
+      return { provider: "gemini", model: DEFAULT_MODELS.gemini, apiKey: "", baseUrl: "", requireConfirm: true, economyMode: true, sensitivity: 1.8 };
     }
   }
 
@@ -862,7 +863,7 @@
       }
       case "ai.status": {
         const p = msg.payload || {};
-        setAIState(p.state || "IDLE", p.message || "", p.step, p.max_step);
+        setAIState(p.state || "IDLE", p.message || "", p.step, p.max_step, p.mode || "", p.total_tokens || 0);
         break;
       }
       case "ai.step_preview": {
@@ -875,13 +876,21 @@
       }
       case "ai.step_done": {
         const p = msg.payload || {};
+        const metaParts = [];
+        if (p.mode === "a11y") metaParts.push("Texto");
+        else if (p.mode === "vision") metaParts.push("Visão");
+        if (p.latency_ms > 0) metaParts.push(`${(p.latency_ms / 1000).toFixed(1)}s`);
+        const stepTok = (p.prompt_tokens || 0) + (p.output_tokens || 0);
+        if (stepTok > 0) metaParts.push(`${stepTok} tok`);
+        const metaTag = metaParts.length > 0 ? `[${metaParts.join(" · ")}] ` : "";
+
         if (p.success) {
-          const shortOut = (p.output || "").trim().split("\n")[0].slice(0, 90);
+          const shortOut = (p.output || "").trim().split("\n")[0].slice(0, 96);
           if (shortOut && shortOut !== "(sem saída)") {
-            appendFeed(`OK · ${shortOut}`, "done");
+            appendFeed(`${metaTag}${shortOut}`, "done");
           }
         } else if (p.output) {
-          appendFeed(`Aviso · ${p.output}`, "error");
+          appendFeed(`${metaTag}Aviso · ${p.output}`, "error");
         }
         break;
       }
@@ -959,7 +968,7 @@
     }
   }
 
-  function setAIState(state, message, step, maxStep) {
+  function setAIState(state, message, step, maxStep, mode = "", totalTokens = 0) {
     const prevState = aiState;
     aiState = state;
     aiOrb.classList.remove("state-idle", "state-listening", "state-thinking", "state-acting");
@@ -976,13 +985,14 @@
       aiOrb.classList.add(cls);
       if (botHero) botHero.classList.add(cls);
       if (liquidEdgeGlow) liquidEdgeGlow.classList.add("ai-active");
-      if (botHeroTitle) botHeroTitle.textContent = state === "THINKING" ? "Analisando tela..." : "Agindo no PC";
+      if (botHeroTitle) botHeroTitle.textContent = state === "THINKING" ? "Analisando..." : "Agindo no PC";
       if (botHeroSub) botHeroSub.textContent = message || "Executando sua instrução...";
       aiOverlay.classList.add("hidden"); // Keep 90% of desktop visible while AI acts!
       if (dynamicIslandWrap) dynamicIslandWrap.classList.remove("hidden");
       if (aiLiveLog) aiLiveLog.classList.remove("hidden");
       if (btnKillSwitch) btnKillSwitch.classList.remove("hidden");
-      islandTitle.textContent = step ? `AnyDask AI · Passo ${step}/${maxStep || 18}` : "AnyDask AI";
+      const modeBadge = mode === "a11y" ? " · Eco" : mode === "vision" ? " · Visão" : "";
+      islandTitle.textContent = step ? `AnyDask AI · Passo ${step}/${maxStep || 18}${modeBadge}` : "AnyDask AI";
       islandSub.textContent = message || "Operando computador...";
       if (message && (message.startsWith("Capturando") || message.startsWith("Analisando"))) {
         appendFeed(message);
@@ -997,8 +1007,9 @@
       clickHalo.classList.add("hidden");
 
       if (state === "COMPLETED") {
-        appendFeed(`Concluído · ${message}`, "done");
-        islandTitle.textContent = "Concluído";
+        const tokSuffix = totalTokens > 0 ? ` (${totalTokens} tok)` : "";
+        appendFeed(`Concluído${tokSuffix} · ${message}`, "done");
+        islandTitle.textContent = totalTokens > 0 ? `Concluído · ${totalTokens} tok` : "Concluído";
         islandSub.textContent = message || "Tarefa finalizada!";
         if (btnKillSwitch) btnKillSwitch.classList.add("hidden");
         haptic(25);
@@ -1402,6 +1413,7 @@
       base_url: settings.baseUrl,
       max_steps: 18,
       require_confirm: settings.requireConfirm,
+      economy_mode: settings.economyMode,
     });
     if (!ok) {
       showToast("Não conectado ao host!", 2500);
@@ -1659,7 +1671,8 @@
 
   function updateQuickModelBadge() {
     const names = { gemini: "Gemini", anthropic: "Claude", openai: "OpenAI" };
-    btnQuickModel.textContent = `${names[settings.provider] || settings.provider} · ${settings.model.split("/").pop().slice(0, 16)}`;
+    const eco = settings.economyMode ? " · Eco" : "";
+    btnQuickModel.textContent = `${names[settings.provider] || settings.provider}${eco}`;
   }
   updateQuickModelBadge();
 
@@ -1668,6 +1681,8 @@
     document.getElementById("cfgModel").value = settings.model;
     document.getElementById("cfgApiKey").value = settings.apiKey;
     document.getElementById("cfgBaseUrl").value = settings.baseUrl;
+    const ecoEl = document.getElementById("cfgEconomyMode");
+    if (ecoEl) ecoEl.checked = settings.economyMode;
     document.getElementById("cfgRequireConfirm").checked = settings.requireConfirm;
     document.getElementById("cfgSensitivity").value = settings.sensitivity;
     document.getElementById("sensVal").textContent = settings.sensitivity.toFixed(1);
@@ -1690,6 +1705,8 @@
     settings.model = document.getElementById("cfgModel").value.trim() || DEFAULT_MODELS[settings.provider];
     settings.apiKey = document.getElementById("cfgApiKey").value.trim();
     settings.baseUrl = document.getElementById("cfgBaseUrl").value.trim();
+    const ecoEl = document.getElementById("cfgEconomyMode");
+    if (ecoEl) settings.economyMode = ecoEl.checked;
     settings.requireConfirm = document.getElementById("cfgRequireConfirm").checked;
     settings.sensitivity = Number(document.getElementById("cfgSensitivity").value || 1.8);
     saveSettings();

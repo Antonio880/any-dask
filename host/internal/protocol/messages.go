@@ -148,14 +148,17 @@ type AIStartTaskPayload struct {
 	BaseURL        string `json:"base_url,omitempty"`
 	MaxSteps       int    `json:"max_steps,omitempty"`
 	RequireConfirm bool   `json:"require_confirm"`
+	EconomyMode    *bool  `json:"economy_mode,omitempty"` // nil defaults to true (Accessibility-First + Vision-on-Demand)
 }
 
 type AIStatusPayload struct {
-	TaskID  string `json:"task_id,omitempty"`
-	State   string `json:"state"` // "IDLE" | "THINKING" | "ACTING" | "CONFIRM" | "COMPLETED" | "ABORTED" | "ERROR"
-	Message string `json:"message,omitempty"`
-	Step    int    `json:"step,omitempty"`
-	MaxStep int    `json:"max_step,omitempty"`
+	TaskID      string `json:"task_id,omitempty"`
+	State       string `json:"state"` // "IDLE" | "THINKING" | "ACTING" | "CONFIRM" | "COMPLETED" | "ABORTED" | "ERROR"
+	Message     string `json:"message,omitempty"`
+	Step        int    `json:"step,omitempty"`
+	MaxStep     int    `json:"max_step,omitempty"`
+	Mode        string `json:"mode,omitempty"` // "a11y" | "vision"
+	TotalTokens int    `json:"total_tokens,omitempty"`
 }
 
 type AIStepPreviewPayload struct {
@@ -170,11 +173,16 @@ type AIStepPreviewPayload struct {
 }
 
 type AIStepDonePayload struct {
-	TaskID  string `json:"task_id"`
-	Step    int    `json:"step"`
-	Action  string `json:"action"`
-	Success bool   `json:"success"`
-	Output  string `json:"output,omitempty"`
+	TaskID       string `json:"task_id"`
+	Step         int    `json:"step"`
+	Action       string `json:"action"`
+	Success      bool   `json:"success"`
+	Output       string `json:"output,omitempty"`
+	Mode         string `json:"mode,omitempty"` // "a11y" | "vision"
+	Model        string `json:"model,omitempty"`
+	PromptTokens int    `json:"prompt_tokens,omitempty"`
+	OutputTokens int    `json:"output_tokens,omitempty"`
+	LatencyMs    int64  `json:"latency_ms,omitempty"`
 }
 
 type AIConfirmRequiredPayload struct {

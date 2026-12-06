@@ -10,7 +10,7 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" href="/icon.svg" type="image/svg+xml" />
   <title>AnyDask Remote + AI</title>
-  <link rel="stylesheet" href="/styles.css?v=9" />
+  <link rel="stylesheet" href="/styles.css?v=10" />
 </head>
 <body>
   <!-- Fullscreen WebRTC Video Viewport -->
@@ -331,6 +331,11 @@
         <input id="cfgBaseUrl" class="glass-input" placeholder="Padrão do provedor" />
 
         <label class="toggle-row">
+          <span>Modo Econômico (Acessibilidade primeiro, Visão sob demanda)</span>
+          <input id="cfgEconomyMode" type="checkbox" checked />
+        </label>
+
+        <label class="toggle-row">
           <span>Pedir confirmação para comandos destrutivos (Guardrails)</span>
           <input id="cfgRequireConfirm" type="checkbox" checked />
         </label>
@@ -346,6 +351,6 @@
   <!-- Toast feedback -->
   <div id="toast" class="toast glass-thin hidden"></div>
 
-  <script src="/app.js?v=9"></script>
+  <script src="/app.js?v=10"></script>
 </body>
 </html>
