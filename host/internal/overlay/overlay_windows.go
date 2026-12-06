@@ -18,9 +18,10 @@ var (
 	pRegisterClassExW    = u32.NewProc("RegisterClassExW")
 	pCreateWindowExW     = u32.NewProc("CreateWindowExW")
 	pDefWindowProcW      = u32.NewProc("DefWindowProcW")
-	pShowWindow          = u32.NewProc("ShowWindow")
-	pSetWindowPos        = u32.NewProc("SetWindowPos")
-	pUpdateLayeredWindow = u32.NewProc("UpdateLayeredWindow")
+	pShowWindow               = u32.NewProc("ShowWindow")
+	pSetWindowPos             = u32.NewProc("SetWindowPos")
+	pSetWindowDisplayAffinity = u32.NewProc("SetWindowDisplayAffinity")
+	pUpdateLayeredWindow      = u32.NewProc("UpdateLayeredWindow")
 	pPeekMessageW        = u32.NewProc("PeekMessageW")
 	pTranslateMessage    = u32.NewProc("TranslateMessage")
 	pDispatchMessageW    = u32.NewProc("DispatchMessageW")
@@ -41,8 +42,9 @@ const (
 	wsExLayered     = 0x00080000
 	wsExTransparent = 0x00000020
 	wsExTopmost     = 0x00000008
-	wsExToolWindow  = 0x00000080
-	wsExNoActivate  = 0x08000000
+	wsExToolWindow        = 0x00000080
+	wsExNoActivate        = 0x08000000
+	wdaExcludeFromCapture = 0x00000011
 
 	swHide       = 0
 	swShowNA     = 8
@@ -234,6 +236,9 @@ func (o *winOverlay) uiThread() {
 		return
 	}
 	defer pDestroyWindow.Call(hwnd)
+	// Keep Liquid Glass visible on the physical monitor, but 100% invisible to AI screenshots
+	// (BitBlt) and WebRTC capture (ddagrab) so the top pill never hides browser tabs from the AI.
+	_, _, _ = pSetWindowDisplayAffinity.Call(hwnd, wdaExcludeFromCapture)
 
 	hdcScreen, _, _ := pGetDC.Call(0)
 	defer pReleaseDC.Call(0, hdcScreen)

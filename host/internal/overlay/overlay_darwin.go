@@ -165,6 +165,7 @@ static void macOverlayInit(void) {
     [gOverlayWin setBackgroundColor:[NSColor clearColor]];
     [gOverlayWin setIgnoresMouseEvents:YES];
     [gOverlayWin setHasShadow:NO];
+    [gOverlayWin setSharingType:NSWindowSharingNone];
     [gOverlayWin setCollectionBehavior:(NSWindowCollectionBehaviorCanJoinAllSpaces |
                                         NSWindowCollectionBehaviorStationary |
                                         NSWindowCollectionBehaviorIgnoresCycle)];
